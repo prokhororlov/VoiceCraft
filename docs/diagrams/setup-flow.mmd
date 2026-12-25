@@ -1,0 +1,14 @@
+flowchart TD
+  Start[Start VoiceCraft] --> FF{FFmpeg installed?}
+  FF -->|No| Install[Install FFmpeg]
+  Install --> Select
+  FF -->|Yes| Select[Choose a provider]
+  Select -->|Windows x64 native| Check{Runtime and model receipts valid?}
+  Select -->|Other provider| Legacy[Provider-specific setup]
+  Check -->|Yes| Ready[Ready for playback]
+  Check -->|No| Button[Show size and install button]
+  Button --> ZIP[Verify and extract shared audio.cpp runtime if missing]
+  ZIP --> GGUF[Download selected GGUF or resume partial transfer]
+  GGUF --> SHA[Check size and SHA-256]
+  SHA --> Receipt[Write receipt and refresh voices]
+  Receipt --> Ready

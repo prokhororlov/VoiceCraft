@@ -147,6 +147,33 @@ export const ru: Translations = {
     },
   },
 
+  native: {
+    voxcpm2: {
+      name: 'VoxCPM2',
+      description: 'Полная VoxCPM2 с исходной точностью весов. Опишите тембр и интонацию или добавьте образец голоса.',
+    },
+    higgs: {
+      name: 'Higgs TTS 3',
+      description: 'Higgs TTS 3 · 4B Q8. Можно озвучить текст стандартным голосом или выбрать свой образец речи.',
+    },
+    qwen3: {
+      name: 'Qwen3-TTS',
+      description: 'Qwen3-TTS VoiceDesign · 1.7B BF16. Создаёт голос по описанию возраста, тембра, темпа и настроения.',
+    },
+    localInstall: 'Модель и движок устанавливаются на компьютер. После установки можно работать без интернета и Python.',
+    unsupported: 'Для этой модели требуется Windows x64.',
+    statusFailed: 'Не удалось проверить установку модели.',
+    verifying: 'Проверяем файлы…',
+    cancelling: 'Отменяем установку…',
+    cancelled: 'Установка отменена.',
+    device: 'Устройство для синтеза',
+    automatic: 'Автовыбор',
+    instruction: 'Описание голоса и манера речи',
+    example: 'Например, тёплый низкий голос, спокойная речь с лёгкой улыбкой',
+    defaultVoice: 'Голос модели',
+    wait: 'Подготовка голоса может занять несколько минут.',
+  },
+
   // GPU & Acceleration
   gpu: {
     accelerationAvailable: 'GPU ускорение доступно',

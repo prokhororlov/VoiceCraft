@@ -1,0 +1,16 @@
+flowchart TD
+  UI[Preview or book conversion] --> Voice{Native voice ID?}
+  Voice -->|No| Classic[Existing provider dispatcher]
+  Voice -->|Yes| Normalize[Clean text and expand numbers]
+  Normalize --> Split[Split text into lines up to 220 characters]
+  Split --> Profile{Recorded reference?}
+  Profile -->|VoxCPM2 or Higgs| Clip[Prepare mono WAV using FFmpeg]
+  Clip --> Batch
+  Profile -->|No, multi-line VoxCPM2 or Higgs| Anchor[Render first line as narrator reference]
+  Anchor --> Batch
+  Profile -->|Single line or VoiceDesign| Batch[Run audio.cpp for up to 100 lines]
+  Batch --> Check[Verify every output WAV]
+  Check --> Combine[Join in order and apply pitch, speed and volume]
+  Combine --> Preview[WAV data URL]
+  Combine --> Export[Rename completed MP3 into place]
+  Export -->|More parts| Batch

@@ -7,6 +7,7 @@ import { SetupScreen } from '@/components/SetupScreen'
 import { TitleBar } from '@/components/TitleBar'
 import { FileDropZone } from '@/components/file/FileDropZone'
 import { ProviderSelector } from '@/components/provider/ProviderSelector'
+import { NativeModelPanel } from '@/components/provider/NativeModelPanel'
 import { ElevenLabsSetup } from '@/components/provider/ElevenLabsSetup'
 import { SileroSetup } from '@/components/provider/SileroSetup'
 import { CoquiSetup } from '@/components/provider/CoquiSetup'
@@ -20,21 +21,23 @@ import { ReinstallConfirmDialog, ReinstallProgressDialog } from '@/components/di
 import { UpdateModal } from '@/components/dialogs/UpdateModal'
 import { SettingsDialog } from '@/components/dialogs/SettingsDialog'
 import { PlaybackSettingsContent } from '@/components/settings/PlaybackSettings'
-import { CustomVoiceModal, type CustomVoiceMetadata } from '@/components/dialogs/CustomVoiceModal'
+import { CustomVoiceModal } from '@/components/dialogs/CustomVoiceModal'
 
 import { useTheme, useWindowState, useUpdates } from '@/hooks'
+import { useNativeModel } from '@/hooks/useNativeModel'
+import { isNativeProvider, supportsVoiceCloning } from '@/types'
 import { PROVIDER_ICONS } from '@/constants'
 import { sanitizeFilename, detectLanguage, getDefaultPreviewText, formatSpeedRate } from '@/utils'
 import { useI18n } from '@/i18n'
 import type {
   BookContent,
+  CustomVoiceMetadata,
   FileInfo,
   VoiceInfo,
   ProviderInfo,
   AcceleratorInfo,
   AcceleratorConfig,
   TTSServerStatus,
-  DeviceInfo,
   ReinstallProgress,
 } from '@/types'
 
@@ -45,7 +48,7 @@ function App() {
   // ==================== HOOKS ====================
   const { theme, setTheme } = useTheme()
   const { isMaximized } = useWindowState()
-  const { t } = useI18n()
+  const { t, language: interfaceLanguage } = useI18n()
   const {
     updateInfo,
     isCheckingUpdate,
@@ -65,21 +68,24 @@ function App() {
   const [bookContent, setBookContent] = useState<BookContent | null>(null)
 
   // ==================== LANGUAGE & VOICE STATE ====================
-  const [language, setLanguage] = useState('en')
+  const [language, setLanguage] = useState(() => localStorage.getItem('voicecraft-tts-language') ||
+    (interfaceLanguage === 'ru' ? 'ru-RU' : 'en'))
   const [voices, setVoices] = useState<VoiceInfo[]>([])
   const [isLoadingVoices, setIsLoadingVoices] = useState(true)
   const [selectedVoice, setSelectedVoice] = useState<string>('')
-  const [selectedProvider, setSelectedProvider] = useState<string>('piper')
+  const [selectedProvider, setSelectedProvider] = useState(() => localStorage.getItem('voicecraft-provider') || 'piper')
+  const native = useNativeModel(selectedProvider)
   const [availableProviders, setAvailableProviders] = useState<ProviderInfo[]>([])
   const [voiceSelectOpen, setVoiceSelectOpen] = useState(false)
 
   // ==================== PLAYBACK SETTINGS ====================
   const [speed, setSpeed] = useState([1.0])
   const [pitch, setPitch] = useState([1.0])
+  const [volume, setVolume] = useState([1.0])
   const [timeStretch, setTimeStretch] = useState([1.0])
   const [sentencePause, setSentencePause] = useState([0.0])
   const [ruaccentEnabled, setRuaccentEnabled] = useState(false)
-  const [previewText, setPreviewText] = useState(() => getDefaultPreviewText('en'))
+  const [previewText, setPreviewText] = useState(() => getDefaultPreviewText(language))
   const [settingsOpen, setSettingsOpen] = useState(false)
 
   // ==================== PREVIEW STATE ====================
@@ -141,10 +147,13 @@ function App() {
   const [installingRHVoice, setInstallingRHVoice] = useState<string | null>(null)
   const [rhvoiceInstallProgress, setRHVoiceInstallProgress] = useState<number>(0)
 
-  // ==================== VOICE CLONING STATE (Coqui) ====================
-  const [voiceCloningEnabled, setVoiceCloningEnabled] = useState(false)
+  // Keep each model's reference separate when switching providers.
+  const [coquiCloning, setCoquiCloning] = useState(false)
   const [customVoices, setCustomVoices] = useState<CustomVoiceMetadata[]>([])
-  const [selectedCustomVoice, setSelectedCustomVoice] = useState<string>('')
+  const [coquiVoice, setCoquiVoice] = useState('')
+  const voiceCloningEnabled = supportsVoiceCloning(selectedProvider) && (native.prefs?.cloning ?? coquiCloning)
+  const selectedCustomVoice = native.prefs?.voice ?? coquiVoice
+  const setSelectedCustomVoice = (voice: string) => native.prefs ? native.update({ voice }) : setCoquiVoice(voice)
   const [showCustomVoiceModal, setShowCustomVoiceModal] = useState(false)
   const [editingCustomVoice, setEditingCustomVoice] = useState<CustomVoiceMetadata | null>(null)
 
@@ -164,10 +173,6 @@ function App() {
   const [ttsServerStatus, setTtsServerStatus] = useState<TTSServerStatus | null>(null)
   const [isLoadingModel, setIsLoadingModel] = useState<string | null>(null)
   const [modelLoadProgress, setModelLoadProgress] = useState<number>(0)
-  const [preferredDevice, setPreferredDevice] = useState<string>('cpu')
-  const [availableDevices, setAvailableDevices] = useState<DeviceInfo[]>([
-    { id: 'cpu', name: 'CPU', available: true, description: 'Central Processing Unit' }
-  ])
 
   // ==================== INITIALIZATION ====================
   useEffect(() => {
@@ -193,6 +198,7 @@ function App() {
           icon: PROVIDER_ICONS[p.id] || PROVIDER_ICONS.piper
         }))
         setAvailableProviders(providersWithIcons)
+        setSelectedProvider(current => providers.some(p => p.id === current) ? current : 'piper')
       } catch (err) {
         console.error('Failed to fetch providers:', err)
       }
@@ -200,37 +206,10 @@ function App() {
     fetchProviders()
   }, [])
 
-  // Helper to update device state
-  const updateDeviceState = (status: TTSServerStatus) => {
-    setTtsServerStatus(status)
-    if (status.available_devices?.length > 0) {
-      setAvailableDevices(status.available_devices)
-    }
-    if (status.preferred_device) {
-      setPreferredDevice(status.preferred_device)
-    }
-  }
-
-  // Detect devices on start
   useEffect(() => {
-    const detectDevices = async () => {
-      if (!window.electronAPI) return
-      try {
-        await window.electronAPI.ttsServerStart()
-        for (let i = 0; i < 30; i++) {
-          await new Promise(r => setTimeout(r, 500))
-          const status = await window.electronAPI.ttsServerStatus()
-          if (status.running) {
-            updateDeviceState(status)
-            break
-          }
-        }
-      } catch (e) {
-        console.error('Failed to detect devices:', e)
-      }
-    }
-    detectDevices()
-  }, [])
+    localStorage.setItem('voicecraft-provider', selectedProvider)
+    localStorage.setItem('voicecraft-tts-language', language)
+  }, [selectedProvider, language])
 
   // Load API key and check providers on mount
   useEffect(() => {
@@ -290,11 +269,11 @@ function App() {
     checkProviders()
   }, [])
 
-  // Load custom voices when Coqui is selected
+  // Only providers with voice cloning consume reference audio.
   useEffect(() => {
     const loadCustomVoices = async () => {
       if (!window.electronAPI) return
-      if (selectedProvider === 'coqui') {
+      if (supportsVoiceCloning(selectedProvider)) {
         try {
           const voices = await window.electronAPI.getCustomVoices()
           setCustomVoices(voices)
@@ -308,20 +287,22 @@ function App() {
 
   // Load voices
   useEffect(() => {
+    let active = true
     const loadVoices = async () => {
       if (!window.electronAPI) return
       setIsLoadingVoices(true)
       try {
         const loadedVoices = await window.electronAPI.getVoices(language)
-        setVoices(loadedVoices)
+        if (active) setVoices(loadedVoices)
       } catch (error) {
         console.error('Failed to load voices:', error)
       } finally {
-        setIsLoadingVoices(false)
+        if (active) setIsLoadingVoices(false)
       }
     }
     loadVoices()
-  }, [language, needsSetup, sileroInstalled, coquiInstalled, barkInstalled, rhvoiceCoreInstalled, piperInstalled])
+    return () => { active = false }
+  }, [language, needsSetup, sileroInstalled, coquiInstalled, barkInstalled, rhvoiceCoreInstalled, piperInstalled, native.ready])
 
   // Select default voice when provider changes
   useEffect(() => {
@@ -340,7 +321,7 @@ function App() {
       const currentVoiceValid = providerVoices.some(v => v.shortName === selectedVoice)
       if (currentVoiceValid) return
       setSelectedVoice(providerVoices[0].shortName)
-    } else if (selectedProvider === 'silero' || selectedProvider === 'coqui' || selectedProvider === 'bark') {
+    } else if (isNativeProvider(selectedProvider) || selectedProvider === 'silero' || selectedProvider === 'coqui' || selectedProvider === 'bark') {
       setSelectedVoice('')
     } else if (voices.length > 0) {
       setSelectedProvider('piper')
@@ -372,22 +353,22 @@ function App() {
     return () => unsubscribe()
   }, [])
 
-  // Refresh server status periodically
+  // The local native engines and other standalone providers do not use the Python server.
+  const usesServer = (selectedProvider === 'silero' && sileroInstalled) ||
+    (selectedProvider === 'coqui' && coquiInstalled) || (selectedProvider === 'bark' && barkInstalled)
   useEffect(() => {
-    if ((selectedProvider === 'silero' && sileroInstalled) ||
-        (selectedProvider === 'coqui' && coquiInstalled)) {
-      refreshServerStatus()
-      const interval = setInterval(refreshServerStatus, 5000)
-      return () => clearInterval(interval)
-    }
-  }, [selectedProvider, sileroInstalled, coquiInstalled])
+    if (!usesServer || !window.electronAPI) return
+    window.electronAPI.ttsServerStart().then(refreshServerStatus).catch(console.error)
+    const interval = setInterval(refreshServerStatus, 5000)
+    return () => clearInterval(interval)
+  }, [usesServer])
 
   // ==================== HANDLERS ====================
   const refreshServerStatus = async () => {
     if (!window.electronAPI) return
     try {
       const status = await window.electronAPI.ttsServerStatus()
-      updateDeviceState(status)
+      setTtsServerStatus(status)
     } catch (err) {
       console.error('Failed to get server status:', err)
     }
@@ -453,23 +434,12 @@ function App() {
     setError(null)
   }
 
-  const handleConvert = async () => {
-    // For voice cloning mode, check custom voice; otherwise check regular voice
-    const voiceToUse = voiceCloningEnabled && selectedProvider === 'coqui'
-      ? selectedCustomVoice
-      : selectedVoice
+  // Native providers keep their routing key even when using a custom WAV.
+  const voiceToUse = voiceCloningEnabled && selectedProvider === 'coqui'
+    ? selectedCustomVoice
+    : selectedVoice
 
-    if (!window.electronAPI || !bookContent || !voiceToUse) return
-
-    const safeFilename = sanitizeFilename(bookContent.title)
-    const outputPath = await window.electronAPI.saveFileDialog(`${safeFilename}.mp3`)
-    if (!outputPath) return
-
-    setIsConverting(true)
-    setProgress(0)
-    setStatus(t.conversion.starting)
-    setError(null)
-
+  const speechOptions = () => {
     const rate = formatSpeedRate(speed[0])
     const options: Record<string, unknown> = { rate, language }
 
@@ -488,26 +458,44 @@ function App() {
       options.useRuaccent = true
     }
 
-    // Add custom voice ID for voice cloning
-    if (voiceCloningEnabled && selectedProvider === 'coqui' && selectedCustomVoice) {
+    if (voiceCloningEnabled && selectedCustomVoice) {
       options.customVoiceId = selectedCustomVoice
     }
+    if (native.provider) {
+      options.nativeDevice = native.device
+      options.pitch = pitch[0]
+      options.volume = volume[0]
+      const instruction = native.prefs?.instruction.trim()
+      if (native.provider !== 'higgs' && instruction) options.nativeInstruction = instruction
+    }
+    return options
+  }
 
-    const result = await window.electronAPI.convertToSpeech(
-      bookContent.fullText,
-      voiceToUse,
-      outputPath,
-      options
-    )
+  const handleConvert = async () => {
+    if (!window.electronAPI || !bookContent || !voiceToUse || isPreviewing || !isSelectedVoiceValid) return
+    const safeFilename = sanitizeFilename(bookContent.title)
+    const outputPath = await window.electronAPI.saveFileDialog(`${safeFilename}.mp3`)
+    if (!outputPath) return
 
-    setIsConverting(false)
-
-    if (!result.success) {
-      setError(result.error || 'Conversion failed')
-      setLastOutputPath(null)
-    } else {
+    setIsConverting(true)
+    setProgress(0)
+    setStatus(t.conversion.starting)
+    setLastOutputPath(null)
+    setError(null)
+    try {
+      const result = await window.electronAPI.convertToSpeech(
+        bookContent.fullText, voiceToUse, outputPath, speechOptions()
+      )
+      if (!result.success) {
+        setError(result.error || t.conversion.failed)
+        return
+      }
       setStatus(t.conversion.completed)
       setLastOutputPath(outputPath)
+    } catch (err) {
+      setError((err as Error).message || t.conversion.failed)
+    } finally {
+      setIsConverting(false)
     }
   }
 
@@ -519,12 +507,7 @@ function App() {
   }
 
   const handlePreviewVoice = async () => {
-    // For voice cloning mode, check custom voice; otherwise check regular voice
-    const voiceToUse = voiceCloningEnabled && selectedProvider === 'coqui'
-      ? selectedCustomVoice
-      : selectedVoice
-
-    if (!window.electronAPI || !voiceToUse || isPreviewing) return
+    if (!window.electronAPI || !voiceToUse || isPreviewing || !isSelectedVoiceValid) return
 
     if (previewAudio) {
       previewAudio.pause()
@@ -539,30 +522,7 @@ function App() {
     setError(null)
 
     try {
-      const rate = formatSpeedRate(speed[0])
-      const options: Record<string, unknown> = { rate, language }
-
-      if (selectedProvider === 'piper' && sentencePause[0] > 0) {
-        options.sentencePause = sentencePause[0]
-      }
-      if (selectedProvider === 'silero' && pitch[0] !== 1.0) {
-        options.pitch = pitch[0]
-      }
-      if (selectedProvider === 'silero' && timeStretch[0] !== 1.0) {
-        options.timeStretch = timeStretch[0]
-      }
-
-      // Add ruaccent option for Silero
-      if (selectedProvider === 'silero' && ruaccentEnabled) {
-        options.useRuaccent = true
-      }
-
-      // Add custom voice ID for voice cloning
-      if (voiceCloningEnabled && selectedProvider === 'coqui' && selectedCustomVoice) {
-        options.customVoiceId = selectedCustomVoice
-      }
-
-      const result = await window.electronAPI.previewVoice(previewText, voiceToUse, options)
+      const result = await window.electronAPI.previewVoice(previewText, voiceToUse, speechOptions())
 
       if (previewAbortedRef.current) return
 
@@ -581,9 +541,9 @@ function App() {
 
         setPreviewAudio(audio)
         await audio.play()
-        await refreshServerStatus()
+        if (usesServer) await refreshServerStatus()
       } else {
-        setError(result.error || 'Failed to generate preview')
+        setError(result.error || t.errors.generation)
         setIsPreviewing(false)
       }
     } catch (err) {
@@ -669,7 +629,7 @@ function App() {
     try {
       await window.electronAPI.ttsModelUnload(engine, language)
       const status = await window.electronAPI.ttsServerStatus()
-      updateDeviceState(status)
+      setTtsServerStatus(status)
 
       const hasLoadedModels = status.silero.ru_loaded || status.silero.en_loaded || status.coqui.loaded || status.bark.loaded
       if (status.running && !hasLoadedModels) {
@@ -969,6 +929,7 @@ function App() {
   const filteredVoices = voices.filter(v => v.provider === selectedProvider)
 
   const isProviderReady = (() => {
+    if (native.provider) return native.ready
     switch (selectedProvider) {
       case 'silero': return sileroInstalled
       case 'coqui': return coquiInstalled
@@ -981,15 +942,17 @@ function App() {
   })()
 
   const isSelectedVoiceValid = (() => {
-    if (!selectedVoice) return false
-    if (selectedProvider !== 'piper' && selectedProvider !== 'rhvoice') return true
+    if (voiceCloningEnabled && !customVoices.some(v => v.id === selectedCustomVoice)) return false
+    if (selectedProvider === 'coqui' && voiceCloningEnabled) return true
     const voice = filteredVoices.find(v => v.shortName === selectedVoice)
-    return voice?.isInstalled !== false
+    if (!voice || isLoadingVoices) return false
+    if (native.provider) return native.ready && voice.isInstalled !== false
+    return (selectedProvider !== 'piper' && selectedProvider !== 'rhvoice') || voice.isInstalled !== false
   })()
 
   const isAnyInstallationInProgress =
     isInstallingSilero || isInstallingCoqui || isInstallingBark || isInstallingPiperCore ||
-    isInstallingRHVoiceCore || installingVoice !== null || installingRHVoice !== null
+    isInstallingRHVoiceCore || installingVoice !== null || installingRHVoice !== null || native.progress !== null
 
   const isModelLoadedForLanguage = (() => {
     if (selectedProvider === 'silero') {
@@ -1043,19 +1006,19 @@ function App() {
       />
 
       <div className="flex-1 overflow-auto p-4">
-        <div className={`max-w-4xl mx-auto ${!file ? 'h-full flex items-center justify-center' : 'space-y-4'}`}>
+        <div className="max-w-4xl mx-auto space-y-4">
           {/* File Drop Zone */}
           <FileDropZone
             file={file}
             bookContent={bookContent}
-            isConverting={isConverting}
+            isConverting={isConverting || isPreviewing}
             onFileSelect={handleFileSelect}
             onFileDrop={loadFile}
             onClear={clearFile}
           />
 
-          {/* Settings */}
-          {file && bookContent && (
+          {/* Models and preview are available before importing a book. */}
+          {availableProviders.length > 0 && (
             <Card>
               <CardContent className="space-y-4 py-6">
                 {/* Provider Selection */}
@@ -1063,9 +1026,16 @@ function App() {
                   providers={availableProviders}
                   selectedProvider={selectedProvider}
                   voices={voices}
-                  disabled={isConverting || isAnyInstallationInProgress}
-                  onSelect={setSelectedProvider}
+                  disabled={isConverting || isPreviewing || isAnyInstallationInProgress}
+                  onSelect={id => {
+                    setError(null)
+                    setSelectedProvider(id)
+                  }}
                 />
+
+                {native.provider && (
+                  <NativeModelPanel model={native} disabled={isConverting || isPreviewing} />
+                )}
 
                 {/* ElevenLabs API Key */}
                 {selectedProvider === 'elevenlabs' && (
@@ -1196,7 +1166,7 @@ function App() {
                       settingsOpen={settingsOpen}
                       onSettingsOpenChange={setSettingsOpen}
                       voiceCloningEnabled={voiceCloningEnabled}
-                      onVoiceCloningChange={setVoiceCloningEnabled}
+                      onVoiceCloningChange={cloning => native.prefs ? native.update({ cloning }) : setCoquiCloning(cloning)}
                       customVoices={customVoices}
                       selectedCustomVoice={selectedCustomVoice}
                       onCustomVoiceChange={setSelectedCustomVoice}
@@ -1208,6 +1178,8 @@ function App() {
                           onSpeedChange={setSpeed}
                           pitch={pitch}
                           onPitchChange={setPitch}
+                          volume={volume}
+                          onVolumeChange={setVolume}
                           timeStretch={timeStretch}
                           onTimeStretchChange={setTimeStretch}
                           sentencePause={sentencePause}
@@ -1222,6 +1194,11 @@ function App() {
                         />
                       }
                     />
+                    {native.provider && isPreviewing && previewAudio === null && (
+                      <p role="status" className="flex items-center gap-2 text-xs text-muted-foreground">
+                        <Loader2 className="h-4 w-4 animate-spin" />{t.native.wait}
+                      </p>
+                    )}
                   </div>
                 )}
 
@@ -1239,12 +1216,12 @@ function App() {
                 )}
 
                 {/* Action Buttons */}
-                {isProviderReady && !isConverting && (
+                {bookContent && isProviderReady && !isConverting && (
                   <div className="flex gap-2 pt-2">
                     <Button
                       variant="outline"
                       onClick={handleConvert}
-                      disabled={!isModelLoadedForLanguage || !isSelectedVoiceValid}
+                      disabled={!isModelLoadedForLanguage || !isSelectedVoiceValid || isPreviewing || isAnyInstallationInProgress}
                       className="flex-1 h-12 text-base gap-2 border-primary/50 text-primary hover:bg-primary/10 hover:text-primary"
                       title={!isModelLoadedForLanguage ? t.voice.loadModelFirst : ''}
                     >

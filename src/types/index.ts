@@ -1,5 +1,15 @@
 import type { ReactNode } from 'react'
 
+export interface CustomVoiceMetadata {
+  id: string
+  name: string
+  fileName: string
+  originalFileName: string
+  duration: number
+  createdAt: string
+  updatedAt: string
+}
+
 export interface BookContent {
   title: string
   author: string
@@ -19,7 +29,7 @@ export interface VoiceInfo {
   shortName: string
   gender: 'Male' | 'Female'
   locale: string
-  provider: 'system' | 'piper' | 'silero' | 'elevenlabs' | 'coqui' | 'bark' | 'rhvoice'
+  provider: TTSProvider
   isInstalled?: boolean
 }
 
@@ -103,4 +113,13 @@ export interface InstallProgress {
   details: string
 }
 
-export type TTSProvider = 'system' | 'piper' | 'silero' | 'elevenlabs' | 'coqui' | 'bark' | 'rhvoice'
+export type NativeProvider = 'voxcpm2' | 'higgs' | 'qwen3'
+export type TTSProvider = 'system' | 'piper' | 'silero' | 'elevenlabs' | 'coqui' | 'bark' | 'rhvoice' | NativeProvider
+
+export function isNativeProvider(id: string): id is NativeProvider {
+  return id === 'voxcpm2' || id === 'higgs' || id === 'qwen3'
+}
+
+export function supportsVoiceCloning(id: string) {
+  return id === 'coqui' || id === 'voxcpm2' || id === 'higgs'
+}

@@ -1,3 +1,5 @@
+import { nativeProviders } from './native'
+import { isAudioInstalled } from '../setup/audioCpp'
 import fs from 'fs'
 import path from 'path'
 import { VoiceInfo, TTSProvider } from './types'
@@ -440,6 +442,17 @@ export async function getVoicesForLanguage(language: string, provider?: TTSProvi
   // Bark Small requires Python environment to be set up
   if ((!provider || provider === 'bark') && checkBarkInstalled()) {
     allVoices = allVoices.concat(BARK_VOICES[language] || [])
+  }
+
+  if (language === 'ru-RU' || language === 'en') {
+    for (const { id, name } of nativeProviders) {
+      if (!provider || provider === id) {
+        allVoices.push({
+          name, shortName: id + ':default', gender: 'Female', locale: language,
+          provider: id, isInstalled: isAudioInstalled(id)
+        })
+      }
+    }
   }
 
   if (allVoices.length === 0) {

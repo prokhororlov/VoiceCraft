@@ -12,8 +12,7 @@ import {
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { MaleIcon, FemaleIcon } from '@/components/icons/GenderIcons'
 import { Switch } from '@/components/ui/switch'
-import type { VoiceInfo } from '@/types'
-import type { CustomVoiceMetadata } from '@/components/dialogs/CustomVoiceModal'
+import { isNativeProvider, supportsVoiceCloning, type VoiceInfo, type CustomVoiceMetadata } from '@/types'
 import { useI18n } from '@/i18n'
 
 interface VoiceSelectorProps {
@@ -43,7 +42,7 @@ interface VoiceSelectorProps {
   settingsOpen: boolean
   onSettingsOpenChange: (open: boolean) => void
   settingsContent: ReactNode
-  // Voice cloning props (only for Coqui)
+  // Voice cloning props
   voiceCloningEnabled?: boolean
   onVoiceCloningChange?: (enabled: boolean) => void
   customVoices?: CustomVoiceMetadata[]
@@ -212,22 +211,15 @@ export function VoiceSelector({
 
   const selectedVoiceInfo = filteredVoices.find((v) => v.shortName === selectedVoice)
 
-  // Get localized language names
-  const getLanguageName = (code: string) => {
-    if (code === 'ru-RU') return t.languages['ru-RU']
-    if (code === 'en') return t.languages['en-US']
-    return code
-  }
-
   return (
-    <div className="grid grid-cols-2 gap-4 pt-2 items-end">
+    <div className="grid sm:grid-cols-[1fr_2fr] gap-4 pt-2 items-end">
       {/* Language selector */}
       <div className="space-y-1.5">
         <Label className="text-sm">{t.voice.language}</Label>
         <Select
           value={language}
           onValueChange={onLanguageChange}
-          disabled={isConverting || isAnyInstalling || isLoadingVoices}
+          disabled={isConverting || isPreviewing || isAnyInstalling || isLoadingVoices}
         >
           <SelectTrigger className="h-9" showChevron={!isLoadingVoices}>
             <SelectValue placeholder={t.voice.selectLanguage} />
@@ -244,24 +236,25 @@ export function VoiceSelector({
 
       {/* Voice selector */}
       <div className="space-y-1.5">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-1">
           <Label className="text-sm">{t.voice.selectVoice}</Label>
-          {selectedProvider === 'coqui' && onVoiceCloningChange && (
+          {supportsVoiceCloning(selectedProvider) && onVoiceCloningChange && (
             <div className="flex items-center gap-2">
               <Switch
                 checked={voiceCloningEnabled}
+                aria-label={t.voiceCloning.toggle}
                 onCheckedChange={onVoiceCloningChange}
-                disabled={isConverting || !isProviderReady || !isModelLoadedForLanguage}
+                disabled={isConverting || isPreviewing || !isProviderReady || !isModelLoadedForLanguage}
               />
               <span className="text-sm text-muted-foreground">{t.voiceCloning.toggle}</span>
             </div>
           )}
         </div>
         <div className="flex gap-1.5">
-          {voiceCloningEnabled && selectedProvider === 'coqui' ? (
+          {voiceCloningEnabled && supportsVoiceCloning(selectedProvider) ? (
             // Custom voice selector for voice cloning
             <Select
-              value={selectedCustomVoice || ''}
+              value={customVoices?.some(v => v.id === selectedCustomVoice) ? selectedCustomVoice : ''}
               onValueChange={(value) => {
                 if (value === '__add__') {
                   onAddCustomVoice?.()
@@ -269,7 +262,7 @@ export function VoiceSelector({
                   onCustomVoiceChange?.(value)
                 }
               }}
-              disabled={!isProviderReady || !isModelLoadedForLanguage || isConverting}
+              disabled={!isProviderReady || !isModelLoadedForLanguage || isConverting || isPreviewing}
             >
               <SelectTrigger className="flex-1 h-9">
                 <SelectValue
@@ -330,6 +323,10 @@ export function VoiceSelector({
                 )}
               </SelectContent>
             </Select>
+          ) : isNativeProvider(selectedProvider) ? (
+            <div className="flex h-9 flex-1 items-center rounded-md border bg-muted/40 px-3 text-sm text-muted-foreground">
+              {isLoadingVoices ? t.voice.loadingVoices : selectedVoiceInfo ? t.native.defaultVoice : t.voice.noVoices}
+            </div>
           ) : (
           // Standard voice selector
           <Select
@@ -341,6 +338,7 @@ export function VoiceSelector({
               !isProviderReady ||
               !isModelLoadedForLanguage ||
               isConverting ||
+              isPreviewing ||
               installingVoice !== null ||
               installingRHVoice !== null ||
               isAnyInstalling
@@ -404,14 +402,14 @@ export function VoiceSelector({
             size="icon"
             className="h-9 w-9"
             onClick={isPreviewing ? onStopPreview : onPreview}
-            disabled={
+            disabled={!isPreviewing && (
               !isProviderReady ||
               !isModelLoadedForLanguage ||
-              (!voiceCloningEnabled ? !isSelectedVoiceValid : !selectedCustomVoice) ||
+              !isSelectedVoiceValid ||
               isConverting ||
               installingVoice !== null ||
               installingRHVoice !== null
-            }
+            )}
             title={
               isPreviewing
                 ? t.voice.stopPreview

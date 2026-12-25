@@ -1,4 +1,5 @@
 import { TTSProvider } from './types'
+import { nativeProviders } from './native'
 import { RHVOICE_VOICES, PIPER_VOICES, SILERO_VOICES, ELEVENLABS_VOICES, COQUI_VOICES, BARK_VOICES } from './voices'
 
 // ElevenLabs API key storage
@@ -26,12 +27,17 @@ export function getAvailableProviders(): Array<{ id: TTSProvider; name: string; 
     { id: 'silero', name: 'Silero', requiresSetup: true },
     { id: 'coqui', name: 'Coqui', requiresSetup: true },
     { id: 'bark', name: 'Bark Small', requiresSetup: true },
+    ...nativeProviders,
     { id: 'elevenlabs', name: 'ElevenLabs', requiresSetup: false }
   ]
 }
 
 export function isProviderAvailableForLanguage(provider: TTSProvider, language: string): boolean {
   switch (provider) {
+    case 'voxcpm2':
+    case 'higgs':
+    case 'qwen3':
+      return nativeProviders.some(p => p.id === provider) && (language === 'ru-RU' || language === 'en')
     case 'rhvoice':
       return RHVOICE_VOICES[language] !== undefined
     case 'piper':

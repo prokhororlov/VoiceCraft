@@ -4,7 +4,8 @@ import { exec, spawn, ChildProcess } from 'child_process'
 import { promisify } from 'util'
 import { app } from 'electron'
 import http from 'http'
-import { VoiceInfo } from './types'
+import { VoiceInfo, SpeechOptions } from './types'
+import { abortNative, nativeVoice, synthesizeNative } from './native'
 import {
   getPiperResourcesPath,
   getPiperExecutable,
@@ -50,6 +51,7 @@ let previewAborted = false
 
 // Abort current preview generation
 export function abortPreview(): void {
+  void abortNative('preview')
   previewAborted = true
 
   // Kill the process if running
@@ -1582,10 +1584,19 @@ export async function convertToSpeech(
   text: string,
   voiceShortName: string,
   outputPath: string,
-  options: { rate?: string; volume?: string; sentencePause?: number; pitch?: number; timeStretch?: number; customVoiceId?: string; useRuaccent?: boolean; language?: string } = {},
+  options: SpeechOptions = {},
   onProgress?: (progress: number, status: string) => void,
   isAborted?: () => boolean
 ): Promise<void> {
+  const native = nativeVoice(voiceShortName)
+  if (native) {
+    if (isAborted?.()) throw new Error('Conversion cancelled')
+    if (!outputPath) throw new Error('Output path required')
+    const prepared = convertNumbersToWords(cleanTextForTTS(text), options.language || 'ru-RU')
+    await synthesizeNative(native, prepared, outputPath, options, onProgress)
+    return
+  }
+
   // Find voice by short name across all providers
   let voiceInfo: VoiceInfo | undefined
   const allVoices = [
@@ -1853,8 +1864,19 @@ export async function convertToSpeech(
 export async function previewVoice(
   text: string,
   voiceShortName: string,
-  options: { rate?: string; sentencePause?: number; pitch?: number; timeStretch?: number; customVoiceId?: string; useRuaccent?: boolean; language?: string } = {}
+  options: SpeechOptions = {}
 ): Promise<{ success: boolean; audioData?: string; error?: string }> {
+  const native = nativeVoice(voiceShortName)
+  if (native) {
+    try {
+      const prepared = convertNumbersToWords(cleanTextForTTS(text), options.language || 'ru-RU')
+      const audioData = await synthesizeNative(native, prepared, null, options)
+      return { success: true, audioData }
+    } catch (error) {
+      return { success: false, error: (error as Error).message }
+    }
+  }
+
   // Reset abort state
   previewAborted = false
   currentPreviewProcess = null

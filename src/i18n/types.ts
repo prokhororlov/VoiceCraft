@@ -147,6 +147,24 @@ export interface Translations {
     };
   };
 
+  native: {
+    voxcpm2: { name: string; description: string };
+    higgs: { name: string; description: string };
+    qwen3: { name: string; description: string };
+    localInstall: string;
+    unsupported: string;
+    statusFailed: string;
+    verifying: string;
+    cancelling: string;
+    cancelled: string;
+    device: string;
+    automatic: string;
+    instruction: string;
+    example: string;
+    defaultVoice: string;
+    wait: string;
+  };
+
   // GPU & Acceleration
   gpu: {
     accelerationAvailable: string;

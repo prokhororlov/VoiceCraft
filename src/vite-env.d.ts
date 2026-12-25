@@ -1,6 +1,6 @@
 /// <reference types="vite/client" />
 
-export {}
+import type { NativeProvider, CustomVoiceMetadata } from './types'
 
 interface FileInfo {
   name: string
@@ -24,7 +24,7 @@ interface VoiceInfo {
   shortName: string
   gender: 'Male' | 'Female'
   locale: string
-  provider: 'system' | 'piper' | 'silero' | 'elevenlabs' | 'coqui' | 'bark' | 'rhvoice'
+  provider: 'system' | 'piper' | 'silero' | 'elevenlabs' | 'coqui' | 'bark' | 'rhvoice' | NativeProvider
   modelPath?: string
   voiceId?: string
   isInstalled?: boolean
@@ -151,6 +151,23 @@ interface ElectronAPI {
   getFileInfo: (filePath: string) => Promise<{ success: boolean; info?: FileInfo; error?: string }>
 
   // TTS API
+  getNativeStatus: () => Promise<{
+    supported: boolean
+    installed: Record<NativeProvider, boolean>
+    sizes: Record<NativeProvider, number>
+    devices: { id: string; name: string }[]
+    recommended: string
+  }>
+  installNativeModel: (provider: NativeProvider) => Promise<{ success: boolean; error?: string }>
+  cancelNativeInstall: () => Promise<void>
+  onNativeProgress: (callback: (data: SetupProgress) => void) => () => void
+  getSystemLocale: () => Promise<string>
+  getCustomVoices: () => Promise<CustomVoiceMetadata[]>
+  addCustomVoice: (filePath: string, name: string) => Promise<{ success: boolean; voice?: CustomVoiceMetadata; error?: string }>
+  updateCustomVoice: (id: string, updates: { name?: string; newFilePath?: string }) => Promise<{ success: boolean; error?: string }>
+  deleteCustomVoice: (id: string) => Promise<{ success: boolean; error?: string }>
+  validateAudioFile: (filePath: string) => Promise<{ valid: boolean; duration?: number; error?: string }>
+  openAudioFileDialog: () => Promise<string | null>
   getVoices: (language: string) => Promise<VoiceInfo[]>
   getAvailableProviders: () => Promise<Array<{ id: string; name: string; description: string }>>
   convertToSpeech: (

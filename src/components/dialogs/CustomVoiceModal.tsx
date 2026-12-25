@@ -4,16 +4,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Label } from '@/components/ui/label'
 import { useI18n } from '@/i18n'
-
-export interface CustomVoiceMetadata {
-  id: string
-  name: string
-  fileName: string
-  originalFileName: string
-  duration: number
-  createdAt: string
-  updatedAt: string
-}
+import type { CustomVoiceMetadata } from '@/types'
 
 interface CustomVoiceModalProps {
   isOpen: boolean

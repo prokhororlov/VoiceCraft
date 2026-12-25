@@ -147,6 +147,33 @@ export const en: Translations = {
     },
   },
 
+  native: {
+    voxcpm2: {
+      name: 'VoxCPM2',
+      description: 'Full VoxCPM2 with original-precision weights. Describe the voice and delivery or choose a voice sample.',
+    },
+    higgs: {
+      name: 'Higgs TTS 3',
+      description: 'Higgs TTS 3 · 4B Q8. Use the default voice or select a voice sample of your own.',
+    },
+    qwen3: {
+      name: 'Qwen3-TTS',
+      description: 'Qwen3-TTS VoiceDesign · 1.7B BF16. Design a voice by describing age, tone, pace and mood.',
+    },
+    localInstall: 'The model and engine run on your computer. Once installed, they work offline without Python.',
+    unsupported: 'This model requires Windows x64.',
+    statusFailed: 'Could not check the model installation.',
+    verifying: 'Verifying files…',
+    cancelling: 'Cancelling installation…',
+    cancelled: 'Installation cancelled.',
+    device: 'Synthesis device',
+    automatic: 'Automatic',
+    instruction: 'Voice and delivery',
+    example: 'For example, a warm, deep voice speaking calmly with a gentle smile',
+    defaultVoice: 'Model voice',
+    wait: 'Preparing the voice may take a few minutes.',
+  },
+
   // GPU & Acceleration
   gpu: {
     accelerationAvailable: 'GPU acceleration available',

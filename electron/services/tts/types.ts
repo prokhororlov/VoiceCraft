@@ -1,4 +1,19 @@
-export type TTSProvider = 'rhvoice' | 'piper' | 'silero' | 'elevenlabs' | 'coqui' | 'bark'
+import type { NativeProvider } from '../setup/audioCpp'
+
+export type TTSProvider = 'rhvoice' | 'piper' | 'silero' | 'elevenlabs' | 'coqui' | 'bark' | NativeProvider
+
+export interface SpeechOptions {
+  rate?: string
+  volume?: string | number
+  sentencePause?: number
+  pitch?: number
+  timeStretch?: number
+  customVoiceId?: string
+  useRuaccent?: boolean
+  language?: string
+  nativeDevice?: string
+  nativeInstruction?: string
+}
 
 export interface VoiceInfo {
   name: string

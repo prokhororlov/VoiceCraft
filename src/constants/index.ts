@@ -1,4 +1,4 @@
-import { Zap, Cpu, Sparkles, Cloud, Wand2, AudioWaveform } from 'lucide-react'
+import { Zap, Cpu, Sparkles, Cloud, Wand2, AudioWaveform, Speech, Mic, SlidersHorizontal } from 'lucide-react'
 import { createElement } from 'react'
 import type { ReactNode } from 'react'
 
@@ -15,6 +15,9 @@ export const PROVIDER_ICONS: Record<string, ReactNode> = {
   coqui: createElement(Wand2, { className: 'h-4 w-4' }),
   bark: createElement(AudioWaveform, { className: 'h-4 w-4' }),
   elevenlabs: createElement(Cloud, { className: 'h-4 w-4' }),
+  voxcpm2: createElement(Speech, { className: 'h-4 w-4' }),
+  higgs: createElement(Mic, { className: 'h-4 w-4' }),
+  qwen3: createElement(SlidersHorizontal, { className: 'h-4 w-4' }),
 }
 
 export const DEFAULT_PREVIEW_TEXT = {

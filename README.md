@@ -6,14 +6,14 @@ Convert e-books (FB2, EPUB, TXT) to MP3 audiobooks using various Text-to-Speech 
 
 ## Features
 
-- **Six TTS providers** - RHVoice, Piper, Silero, Coqui XTTS-v2, Bark Small and ElevenLabs
+- **Nine TTS providers on Windows x64** - RHVoice, Piper, Silero, Coqui XTTS-v2, Bark Small, ElevenLabs, VoxCPM2, Higgs Audio v3 and Qwen3-TTS
 - **60+ voices** - Multiple voices in Russian and English
 - **Format support** - FB2, EPUB, TXT
 - **Speed control** - from 0.5x to 2.0x
 - **Multiple themes** - Light/dark/system theme support
 - **Multi-language UI** - English and Russian interface
 - **Auto-splitting** - large books split into parts
-- **GPU acceleration** - NVIDIA CUDA and AMD DirectML support for faster generation
+- **GPU acceleration** - Vulkan for VoxCPM2, Higgs and Qwen3-TTS. The Python engines have separate CUDA and DirectML settings.
 
 ## TTS Providers
 
@@ -108,6 +108,50 @@ Premium cloud-based TTS with cutting-edge AI voice synthesis. Offers studio-qual
 ```
 ELEVENLABS_API_KEY=your_api_key_here
 ```
+
+### 7–9. Local speech with audio.cpp (Windows x64)
+
+Select a model, download it, choose a device and play a preview before opening a book.
+The first install also downloads the shared [audio.cpp 0.9.9](https://github.com/0xShug0/audio.cpp/releases/tag/v0.9.9)
+runtime (59 MB). Each set of [GGUF weights](https://huggingface.co/audio-cpp/audio.cpp-gguf) is optional.
+
+| Model | Download | Voice controls |
+| --- | ---: | --- |
+| VoxCPM2 original | 4.96 GB | Voice description, optional recorded reference |
+| Higgs Audio v3 TTS 4B Q8_0 | 5.10 GB | Optional recorded reference |
+| Qwen3-TTS 12Hz 1.7B VoiceDesign BF16 | 4.18 GB | Voice description |
+
+These models use FFmpeg and run locally without Python. Automatic selection prefers
+a discrete Vulkan GPU over integrated graphics and retries on CPU if GPU synthesis
+fails. A manually selected device stays fixed. Download size differs from peak VRAM use.
+Close other GPU workloads before synthesizing. For a consistent narrator across a
+book, try a clean single-speaker recording you have permission to use. The first
+12 seconds are used. With no reference, VoxCPM2 and Higgs reuse the first generated
+fragment as a voice sample for the rest of the book. Qwen3 VoiceDesign generates
+each fragment from the same description, so the timbre can vary. Check the preview
+for pronunciation and unwanted speech.
+
+Downloads can be cancelled and resumed. The app verifies SHA-256 before installation.
+Packaged builds store these files under `%APPDATA%\voicecraft\tts_resources\audio-cpp`.
+Development builds use the project’s `tts_resources/audio-cpp` directory.
+
+```mermaid
+flowchart LR
+  UI[Model and voice selection] --> IPC[Electron main process]
+  IPC -->|Install on demand| Assets[Verified runtime and GGUF]
+  Assets --> CLI[audio.cpp]
+  IPC -->|Book or preview| CLI
+  CLI --> Vulkan[Vulkan GPU]
+  CLI --> CPU
+  Vulkan --> FFmpeg
+  CPU --> FFmpeg
+  FFmpeg --> WAV[Preview]
+  FFmpeg --> MP3[Book parts]
+```
+
+Run `node --test scripts/test-audio-downloads.cjs scripts/test-native-tts.cjs` to test
+the installer, device selection and text splitting. For a hardware smoke test set
+`VOICECRAFT_NATIVE_SMOKE=1` after installing the three models and FFmpeg in development.
 
 ## Installation
 

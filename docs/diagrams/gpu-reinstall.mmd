@@ -1,0 +1,12 @@
+flowchart TD
+  Provider{Provider} -->|Python| Existing[Existing accelerator setup and reinstall]
+  Provider -->|audio.cpp| List[Query Vulkan devices in installed runtime]
+  List --> Choice{Device preference}
+  Choice -->|CPU| Host[CPU]
+  Choice -->|Specific GPU| Validate[Match returned Vulkan identifier]
+  Choice -->|Automatic| Select[Prefer discrete GPU, then more free memory]
+  Select -->|No GPU| Host
+  Validate -->|Present| Vulkan[Use Vulkan by device name]
+  Select -->|GPU available| Vulkan
+  Vulkan -->|Auto mode failure| Host
+  Vulkan -->|Manual mode failure| Error[Show failure]

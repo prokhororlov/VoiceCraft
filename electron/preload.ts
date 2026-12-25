@@ -1,3 +1,5 @@
+import type { NativeProvider } from './services/setup/audioCpp'
+import type { NativeStatus } from './services/tts/native'
 import { contextBridge, ipcRenderer } from 'electron'
 
 // ============================================================================
@@ -26,7 +28,7 @@ export interface VoiceInfo {
   shortName: string
   gender: 'Male' | 'Female'
   locale: string
-  provider: 'system' | 'piper' | 'silero' | 'elevenlabs' | 'coqui' | 'bark' | 'rhvoice'
+  provider: 'system' | 'piper' | 'silero' | 'elevenlabs' | 'coqui' | 'bark' | 'rhvoice' | NativeProvider
   modelPath?: string
   voiceId?: string
   isInstalled?: boolean
@@ -155,6 +157,16 @@ const electronAPI = {
     ipcRenderer.invoke('get-file-info', filePath),
 
   // TTS API
+  getNativeStatus: (): Promise<NativeStatus> => ipcRenderer.invoke('native-status'),
+  installNativeModel: (provider: NativeProvider): Promise<{ success: boolean; error?: string }> =>
+    ipcRenderer.invoke('native-install', provider),
+  cancelNativeInstall: (): Promise<void> => ipcRenderer.invoke('native-cancel-install'),
+  onNativeProgress: (callback: (data: SetupProgress) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, data: SetupProgress) => callback(data)
+    ipcRenderer.on('native-progress', handler)
+    return () => { ipcRenderer.removeListener('native-progress', handler) }
+  },
+
   getVoices: (language: string): Promise<VoiceInfo[]> =>
     ipcRenderer.invoke('get-voices', language).then(result => result.voices || []),
 

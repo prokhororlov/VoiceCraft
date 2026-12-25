@@ -5,6 +5,8 @@ import { config } from 'dotenv'
 import { setElevenLabsApiKey, killOrphanTTSServers, stopTTSServer, cleanupTempAudio, setModelLoadProgressCallback } from './services/tts'
 import { createWindow, getMainWindow } from './main/window'
 import { registerHandlers } from './main/handlers'
+import { cancelNativeInstall } from './main/handlers/tts'
+import { abortNative } from './services/tts/native'
 
 // Load environment variables from .env file
 config()
@@ -55,6 +57,7 @@ app.on('window-all-closed', () => {
 app.on('before-quit', async (event) => {
   event.preventDefault()
   try {
+    await Promise.all([cancelNativeInstall(), abortNative()])
     // Cleanup temp audio files
     cleanupTempAudio()
     await stopTTSServer()

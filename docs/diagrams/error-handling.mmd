@@ -1,0 +1,13 @@
+flowchart TD
+  Transfer[Model download] -->|Cancel| Keep[Keep partial file for resume]
+  Transfer -->|Interrupted| Retry[Retry with a range request]
+  Retry -->|Exhausted| Keep
+  Transfer -->|Invalid digest| Drop[Discard corrupt partial file]
+  Keep --> Install[User can restart installation]
+  Drop --> Install
+  Generate[Native synthesis] -->|User cancels| Stop[Stop the current child process]
+  Generate -->|Automatic GPU failure| CPU[Retry current part on CPU]
+  Generate -->|Manual device failure| Report[Return error through IPC]
+  CPU -->|Failure| Report
+  Stop --> Clean[Remove the private temporary directory]
+  Report --> Clean

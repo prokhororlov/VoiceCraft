@@ -1,0 +1,17 @@
+flowchart LR
+  subgraph Renderer
+    App --> NativeModelPanel
+    NativeModelPanel --> useNativeModel
+  end
+  useNativeModel --> Preload
+  App --> Preload
+  Preload --> IPC[Electron TTS handlers]
+  IPC --> Install[setup/audioCpp]
+  Install --> Download[setup/audioDownloads]
+  Download --> Cache[Runtime and GGUF cache]
+  IPC --> Converter[tts/converter]
+  Converter --> Native[tts/native]
+  Native --> Cache
+  Native --> CLI[audiocpp_cli]
+  Native --> FFmpeg
+  Converter --> Existing[Other engines]

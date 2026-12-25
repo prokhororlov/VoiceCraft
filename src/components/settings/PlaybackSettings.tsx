@@ -6,6 +6,7 @@ import { Slider } from '@/components/ui/slider'
 import { Switch } from '@/components/ui/switch'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { useI18n } from '@/i18n'
+import { isNativeProvider } from '@/types'
 
 interface PlaybackSettingsProps {
   open: boolean
@@ -75,6 +76,8 @@ export function PlaybackSettings({
 }
 
 interface PlaybackSettingsContentProps {
+  volume?: number[]
+  onVolumeChange?: (value: number[]) => void
   speed: number[]
   onSpeedChange: (value: number[]) => void
   pitch: number[]
@@ -93,6 +96,8 @@ interface PlaybackSettingsContentProps {
 }
 
 export function PlaybackSettingsContent({
+  volume,
+  onVolumeChange,
   speed,
   onSpeedChange,
   pitch,
@@ -145,13 +150,13 @@ export function PlaybackSettingsContent({
         </div>
       </div>
 
-      {/* Pitch Control (Silero only) */}
-      {selectedProvider === 'silero' && (
+      {/* Pitch */}
+      {(selectedProvider === 'silero' || isNativeProvider(selectedProvider)) && (
         <div className="space-y-2">
           <div className="flex items-center justify-between">
             <Label className="text-sm">{t.playback.pitch}</Label>
             <span className="text-xs text-muted-foreground">
-              {getPitchLabel(pitch[0])}
+              {isNativeProvider(selectedProvider) ? pitch[0].toFixed(1) + '×' : getPitchLabel(pitch[0])}
             </span>
           </div>
           <Slider
@@ -167,6 +172,23 @@ export function PlaybackSettingsContent({
             <span>{t.playback.pitchNormal}</span>
             <span>{t.playback.pitchHigh}</span>
           </div>
+        </div>
+      )}
+
+      {isNativeProvider(selectedProvider) && volume && onVolumeChange && (
+        <div className="space-y-2">
+          <div className="flex items-center justify-between">
+            <Label className="text-sm">{t.playback.volume}</Label>
+            <span className="text-xs text-muted-foreground">{Math.round(volume[0] * 100)}%</span>
+          </div>
+          <Slider
+            value={volume}
+            onValueChange={onVolumeChange}
+            min={0.5}
+            max={2.0}
+            step={0.1}
+            disabled={isConverting}
+          />
         </div>
       )}
 

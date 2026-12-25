@@ -22,11 +22,40 @@ import {
   validateAudioFile
 } from '../../services/tts/customVoices'
 import { getMainWindow } from '../window'
+import { installAudio, isNativeProvider } from '../../services/setup/audioCpp'
+import { abortNative, getNativeStatus } from '../../services/tts/native'
+import type { SpeechOptions } from '../../services/tts/types'
 
 let conversionAborted = false
 let lastConversionOutputPath: string | null = null
+let installation: { controller: AbortController; done: Promise<void> } | undefined
+
+export async function cancelNativeInstall() {
+  installation?.controller.abort()
+  await installation?.done.catch(() => {})
+}
 
 export function registerTTSHandlers() {
+  ipcMain.handle('native-status', getNativeStatus)
+  ipcMain.handle('native-install', async (event, provider: unknown) => {
+    if (!isNativeProvider(provider)) return { success: false, error: 'Unknown model' }
+    if (installation) return { success: false, error: 'Download already running' }
+    const controller = new AbortController()
+    const done = installAudio(provider, p => {
+      if (!event.sender.isDestroyed()) event.sender.send('native-progress', p)
+    }, controller.signal)
+    installation = { controller, done }
+    try {
+      await done
+      return { success: true }
+    } catch (error) {
+      return { success: false, error: (error as Error).message }
+    } finally {
+      installation = undefined
+    }
+  })
+  ipcMain.handle('native-cancel-install', cancelNativeInstall)
+
   ipcMain.handle('get-voices', async (_event, language: string) => {
     try {
       const voices = await getVoicesForLanguage(language)
@@ -45,7 +74,7 @@ export function registerTTSHandlers() {
     text: string,
     voice: string,
     outputPath: string,
-    options: { rate?: string; volume?: string; sentencePause?: number; pitch?: number; timeStretch?: number; customVoiceId?: string; useRuaccent?: boolean; language?: string }
+    options: SpeechOptions
   ) => {
     conversionAborted = false
 
@@ -62,7 +91,7 @@ export function registerTTSHandlers() {
         outputPath,
         options,
         (progress: number, status: string) => {
-          if (!conversionAborted) {
+          if (!conversionAborted && !event.sender.isDestroyed()) {
             event.sender.send('conversion-progress', { progress, status })
           }
         },
@@ -81,6 +110,7 @@ export function registerTTSHandlers() {
 
   ipcMain.handle('abort-conversion', async () => {
     conversionAborted = true
+    await abortNative('conversion')
     // Cleanup temp files on abort
     if (lastConversionOutputPath) {
       cleanupTempAudio(path.dirname(lastConversionOutputPath))
@@ -88,8 +118,8 @@ export function registerTTSHandlers() {
     return { success: true }
   })
 
-  ipcMain.handle('preview-voice', async (_event, text: string, voiceShortName: string, options: Record<string, unknown> = {}) => {
-    return await previewVoice(text, voiceShortName, options as { rate?: string; sentencePause?: number; pitch?: number; timeStretch?: number; customVoiceId?: string; useRuaccent?: boolean; language?: string })
+  ipcMain.handle('preview-voice', async (_event, text: string, voiceShortName: string, options: SpeechOptions = {}) => {
+    return await previewVoice(text, voiceShortName, options)
   })
 
   ipcMain.handle('abort-preview', () => {

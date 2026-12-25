@@ -1,4 +1,4 @@
-import type { ProviderInfo, VoiceInfo } from '@/types'
+import { isNativeProvider, type ProviderInfo, type VoiceInfo } from '@/types'
 import { useI18n } from '@/i18n'
 
 interface ProviderSelectorProps {
@@ -19,6 +19,7 @@ export function ProviderSelector({
   const { t } = useI18n()
 
   const getProviderDescription = (providerId: string): string => {
+    if (isNativeProvider(providerId)) return t.native[providerId].description
     switch (providerId) {
       case 'silero':
         return t.providers.silero.description
@@ -38,7 +39,7 @@ export function ProviderSelector({
   }
 
   const getProviderAvailability = (providerId: string) => {
-    if (providerId === 'silero' || providerId === 'coqui' || providerId === 'bark') {
+    if (isNativeProvider(providerId) || providerId === 'silero' || providerId === 'coqui' || providerId === 'bark') {
       return true
     }
     return voices.some((v) => v.provider === providerId)
@@ -46,16 +47,17 @@ export function ProviderSelector({
 
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap gap-2 lg:flex-nowrap">
+      <div className="grid grid-cols-3 gap-2" role="group" aria-label={t.providers.selectProvider}>
         {providers.map((provider) => {
           const isAvailable = getProviderAvailability(provider.id)
           const isSelected = selectedProvider === provider.id
           return (
             <button
               key={provider.id}
+              aria-pressed={isSelected}
               onClick={() => isAvailable && !disabled && onSelect(provider.id)}
               disabled={!isAvailable || disabled}
-              className={`flex flex-col items-center gap-1 border rounded-lg p-3 transition-colors flex-1 min-w-[calc(50%-4px)] sm:min-w-0 ${
+              className={`flex flex-col sm:flex-row items-center justify-center gap-1.5 border rounded-lg px-1 py-2.5 transition-colors ${
                 isSelected ? 'border-primary bg-accent' : 'border-border'
               } ${
                 isAvailable && !disabled
@@ -64,7 +66,7 @@ export function ProviderSelector({
               }`}
             >
               {provider.icon}
-              <span className="text-xs font-medium">{provider.name}</span>
+              <span className="text-xs font-medium">{isNativeProvider(provider.id) ? t.native[provider.id].name : provider.name}</span>
             </button>
           )
         })}
