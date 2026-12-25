@@ -72,10 +72,11 @@ test('native synthesis selects the checkpoint, conditions the whole reference, a
   t.mock.method(profiles, 'getCustomVoiceAudioPath', () => process.execPath)
   const sample = { id: 'my-voice', duration: 22 }
   t.mock.method(profiles, 'loadCustomVoices', async () => [sample])
-  const raw = Buffer.alloc(100, 19)
+  let raw = Buffer.alloc(100, 19)
   const rendered = Buffer.alloc(128, 31)
   const requests = []
   const ffmpeg = []
+  const joins = []
   t.mock.method(cp, 'spawn', (exe, args, { cwd }) => {
     const child = new EventEmitter()
     child.stderr = new PassThrough()
@@ -83,6 +84,10 @@ test('native synthesis selects the checkpoint, conditions the whole reference, a
     if (exe === process.execPath) {
       ffmpeg.push(args)
       const file = args.at(-1)
+      if (args.includes('files.txt')) {
+        const files = fs.readFileSync(path.join(cwd, 'files.txt'), 'utf8').trim().split('\n')
+        joins.push(files.map(entry => fs.statSync(path.join(cwd, entry.slice(5))).size))
+      }
       const duration = args.includes('-t') ? Number(args[args.indexOf('-t') + 1]) : sample.duration
       fs.writeFileSync(path.join(cwd, file),
         file === 'reference.wav' ? Buffer.alloc(44 + 48000 * duration) : rendered)
@@ -136,7 +141,10 @@ test('native synthesis selects the checkpoint, conditions the whole reference, a
     ...withText, nativeParams: { steps: 19, guide: 0, attempts: 4 }
   })
   assert.ok(vox.includes('ultimate_clone=true') && vox.includes('retry_badcase_max_times=4'))
-  assert.ok(vox.includes('audiovae_encoder_sample_capacity=482560'))
+  assert.deepEqual(vox.flatMap((arg, i) => arg === '--session-option' ? [vox[i + 1]] : []), [
+    'voxcpm2.weight_type=native', 'voxcpm2.audiovae_weight_type=native',
+    'voxcpm2.audiovae_encoder_sample_capacity=482560'
+  ])
   assert.equal(vox[vox.indexOf('--guidance-scale') + 1], '0')
   assert.equal(vox[vox.indexOf('--num-inference-steps') + 1], '19')
   assert.ok(ffmpeg.every(args => !args.includes('-t')))
@@ -156,6 +164,23 @@ test('native synthesis selects the checkpoint, conditions the whole reference, a
   }
   sample.duration = 61
   assert.equal((await previewVoice('Тест', 'higgs:default', legacy)).success, false)
+
+  // The text may fit in one chunk yet exceed the audio encoder's time limit.
+  const book = ('Мы сидели у костра и слушали, как шумит река. ').repeat(5)
+  assert.equal(nativeChunks(book).length, 2)
+  for (const seconds of [22.24, 30, 31]) {
+    raw = Buffer.alloc(44 + Math.round(48000 * 2 * seconds))
+    const calls = ffmpeg.length
+    const args = await preview('voxcpm2', 'voxcpm2', 'clon', {}, book)
+    assert.ok(args.includes('voxcpm2.audiovae_encoder_sample_capacity=482560'))
+    assert.equal(args.includes('--reference-text'), seconds <= 30)
+    assert.equal(args.includes('ultimate_clone=true'), seconds <= 30)
+    assert.deepEqual(ffmpeg.slice(calls).filter(a => a.includes('-t')).map(a => a[a.indexOf('-t') + 1]),
+      seconds <= 30 ? [] : ['12'])
+    // Both the preview and the unprocessed recording keep all of the opening.
+    assert.deepEqual(joins.at(-2), [raw.length, raw.length])
+    assert.deepEqual(joins.at(-1), [raw.length, raw.length])
+  }
 })
 
 test('multi-part books keep their first narrator, retry on CPU only in auto, and clean up', async t => {

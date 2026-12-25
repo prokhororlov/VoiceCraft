@@ -139,12 +139,13 @@ function settings(provider: NativeProvider, model: AudioModelId, options: Speech
   const instruction = spokenText(options.nativeInstruction || '').replace(/\0/g, '').slice(0, 500)
   let prefix = ''
   if (provider === 'voxcpm2') {
-    args.push('--session-option', 'weight_type=native', '--session-option', 'audiovae_weight_type=native',
+    // audio.cpp 0.9.9 silently ignores session keys without the family prefix.
+    args.push('--session-option', 'voxcpm2.weight_type=native', '--session-option', 'voxcpm2.audiovae_weight_type=native',
       '--num-inference-steps', value(params.steps, 10, 1, 50, true),
       '--guidance-scale', value(params.guide, 2, 0, 6),
       '--request-option', 'retry_badcase_max_times=' + value(params.attempts, 3, 1, 5, true))
     // At 16 kHz, allow 30 s plus one 2,560-sample patch for padding.
-    if (reference) args.push('--session-option', 'audiovae_encoder_sample_capacity=482560')
+    if (reference) args.push('--session-option', 'voxcpm2.audiovae_encoder_sample_capacity=482560')
     if (transcript) args.push('--request-option', 'ultimate_clone=true')
     if (options.nativeMode !== 'auto' && (instruction || !reference)) {
       prefix = '(' + (instruction || 'A warm female audiobook narrator, natural and clear') + ')'
@@ -278,10 +279,22 @@ async function render(provider: NativeProvider, text: string, output: string | n
       return wavs
     }
 
+    let firstFile = 'reference.wav'
     if (anchor) {
       await batch([chunks[0]], 0)
-      await rename(path.join(temp, 'line_1.wav'), path.join(temp, 'reference.wav'))
-      transcript = spokenText(chunks[0])
+      const source = path.join(temp, 'line_1.wav')
+      // VoxCPM2 writes mono PCM16 at 48 kHz. A slow opening can exceed the
+      // encoder limit. Keep the whole line in the book and clone only its timbre.
+      if (provider === 'voxcpm2' && (await stat(source)).size > 44 + 30 * 48000 * 2) {
+        firstFile = 'opening.wav'
+        await rename(source, path.join(temp, firstFile))
+        await run(getFfmpegExecutable(), ['-nostdin', '-v', 'error', '-i', firstFile, '-t', '12',
+          '-ar', '16000', '-ac', '1', '-c:a', 'pcm_s16le', 'reference.wav'], temp, signal)
+        transcript = ''
+      } else {
+        await rename(source, path.join(temp, firstFile))
+        transcript = spokenText(chunks[0])
+      }
     }
     const perPart = 100
     const parts = Math.ceil(chunks.length / perPart)
@@ -290,7 +303,7 @@ async function render(provider: NativeProvider, text: string, output: string | n
       const includeFirst = anchor && start === 0
       const from = includeFirst ? 1 : start
       const wavs = await batch(chunks.slice(from, start + perPart), from, transcript)
-      const files = includeFirst ? ['reference.wav', ...wavs] : wavs
+      const files = includeFirst ? [firstFile, ...wavs] : wavs
       await writeFile(path.join(temp, 'files.txt'), files.map(file => 'file ' + file).join('\n') + '\n')
       const stage = output ? tr('Кодирование MP3', 'Encoding MP3') : tr('Подготовка пробы', 'Preparing preview')
       progress?.(percent(start + files.length), stage + (parts > 1 ? ' · ' + part + '/' + parts : ''))
