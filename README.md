@@ -2,7 +2,7 @@
 
 Convert e-books (FB2, EPUB, TXT) to MP3 audiobooks using various Text-to-Speech technologies.
 
-<img width="1868" height="1683" alt="image" src="https://github.com/user-attachments/assets/b5f7e440-2a5f-4c6f-8d00-754d617b4d5c" />
+![VoiceCraft with an FB2 book loaded, Qwen3-TTS voice design settings and MP3 conversion controls](docs/images/voicecraft.png)
 
 ## Features
 
