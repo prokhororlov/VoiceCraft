@@ -1,6 +1,6 @@
 {
   "name": "voicecraft",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Convert books (FB2, EPUB, TXT) to MP3 using text-to-speech",
   "main": "dist-electron/main.js",
   "scripts": {

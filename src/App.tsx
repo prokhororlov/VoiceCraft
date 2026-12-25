@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
+import { version as appVersion } from '../package.json'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Settings, Play, Loader2, AlertTriangle, FolderOpen } from 'lucide-react'
@@ -1318,7 +1319,7 @@ function App() {
           hasUpdate={updateInfo?.hasUpdate ?? false}
           latestVersion={updateInfo?.latestVersion}
           onCheckUpdate={() => checkForUpdates(true)}
-          currentVersion="1.1.10"
+          currentVersion={appVersion}
         />
       </div>
     </div>
