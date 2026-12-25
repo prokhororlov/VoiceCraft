@@ -29,9 +29,7 @@ jobs:
         run: npm run build
 
       - name: Package for Windows
-        run: npm run electron:build:win
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npm run electron:build:win -- --publish never
 
       - name: List release directory
         run: dir release
