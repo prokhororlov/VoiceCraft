@@ -26,7 +26,7 @@ export interface DownloadProgress {
 }
 
 const GITHUB_OWNER = 'prokhororlov';
-const GITHUB_REPO = 'book2mp3';
+const GITHUB_REPO = 'VoiceCraft';
 
 function compareVersions(v1: string, v2: string): number {
   const parts1 = v1.replace(/^v/, '').split('.').map(Number);

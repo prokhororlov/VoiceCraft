@@ -32,8 +32,8 @@ export function formatFileSize(bytes: number): string {
 export function getDefaultPreviewText(lang: string): string {
   // Returns text in the target TTS language for voice preview
   return lang.startsWith('en')
-    ? 'Hello! This is an example of how the voice sounds.'
-    : 'Привет! Это пример того, как звучит голос.'
+    ? 'One by one, the lights went out. She closed her book and listened to the silence.'
+    : 'За окном медленно гасли огни. Она улыбнулась, закрыла книгу и прислушалась к тишине.'
 }
 
 export function formatSpeedRate(rateValue: number): string {

@@ -6,6 +6,7 @@ import { app } from 'electron'
 import http from 'http'
 import { VoiceInfo, SpeechOptions } from './types'
 import { abortNative, nativeVoice, synthesizeNative } from './native'
+import { cleanNativeTags } from './nativeText'
 import {
   getPiperResourcesPath,
   getPiperExecutable,
@@ -237,7 +238,7 @@ function numberToWordsRu(num: number): string {
   if (thousands > 0) {
     let thousandsWord = convertHundredsRu(thousands)
     // Replace masculine with feminine for 1 and 2
-    thousandsWord = thousandsWord.replace(/\bодин\b/, 'одна').replace(/\bдва\b/, 'две')
+    thousandsWord = thousandsWord.replace(/один$/, 'одна').replace(/два$/, 'две')
     parts.push(thousandsWord + ' ' + getRussianScaleWord(thousands, 'тысяча', 'тысячи', 'тысяч'))
     num %= 1000
   }
@@ -422,15 +423,31 @@ function convertNumbersToWords(text: string, language: string): string {
   return result
 }
 
-function cleanTextForTTS(text: string): string {
+function normalizeText(text: string): string {
   return text
     .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '')
     .replace(/[""«»]/g, '"')
     .replace(/['']/g, "'")
     .replace(/[ \t]+/g, ' ')
     .replace(/\n{3,}/g, '\n\n')
-    .replace(/<[^>]+>/g, ' ')
-    .trim()
+}
+
+function cleanTextForTTS(text: string): string {
+  return normalizeText(text).replace(/<[^>]+>/g, ' ').trim()
+}
+
+// Multilingual audio.cpp models read both scripts natively. Avoid the legacy
+// transliteration pass, which also rewrites control tokens. Preserve every
+// digit in leading-zero codes and numbers beyond the scales we can pronounce.
+export function prepareNativeText(text: string, higgs: boolean, language = 'ru-RU'): string {
+  const words = language.toLowerCase().startsWith('en') ? numberToWordsEn : numberToWordsRu
+  const cleaned = cleanNativeTags(normalizeText(text), higgs).trim()
+  return cleaned.replace(/\d+/g, digits => {
+    if (digits.length > 15 || /^0\d/.test(digits)) {
+      return [...digits].map(digit => words(Number(digit))).join(' ')
+    }
+    return words(Number(digits))
+  })
 }
 
 function prepareTextForCoqui(text: string): string {
@@ -1592,7 +1609,7 @@ export async function convertToSpeech(
   if (native) {
     if (isAborted?.()) throw new Error('Conversion cancelled')
     if (!outputPath) throw new Error('Output path required')
-    const prepared = convertNumbersToWords(cleanTextForTTS(text), options.language || 'ru-RU')
+    const prepared = prepareNativeText(text, native === 'higgs', options.language)
     await synthesizeNative(native, prepared, outputPath, options, onProgress)
     return
   }
@@ -1864,13 +1881,14 @@ export async function convertToSpeech(
 export async function previewVoice(
   text: string,
   voiceShortName: string,
-  options: SpeechOptions = {}
+  options: SpeechOptions = {},
+  onProgress?: (progress: number, status: string) => void
 ): Promise<{ success: boolean; audioData?: string; error?: string }> {
   const native = nativeVoice(voiceShortName)
   if (native) {
     try {
-      const prepared = convertNumbersToWords(cleanTextForTTS(text), options.language || 'ru-RU')
-      const audioData = await synthesizeNative(native, prepared, null, options)
+      const prepared = prepareNativeText(text, native === 'higgs', options.language)
+      const audioData = await synthesizeNative(native, prepared, null, options, onProgress)
       return { success: true, audioData }
     } catch (error) {
       return { success: false, error: (error as Error).message }

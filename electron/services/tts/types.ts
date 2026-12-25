@@ -11,8 +11,24 @@ export interface SpeechOptions {
   customVoiceId?: string
   useRuaccent?: boolean
   language?: string
+  interfaceLanguage?: string
   nativeDevice?: string
+  nativeMode?: 'design' | 'auto' | 'clone' | 'preset'
   nativeInstruction?: string
+  nativeReferenceText?: string
+  nativeLegacyClip?: boolean
+  nativeSpeaker?: string
+  nativeEmotion?: string
+  nativeParams?: {
+    seed?: number
+    temp?: number
+    k?: number
+    p?: number
+    penalty?: number
+    steps?: number
+    guide?: number
+    attempts?: number
+  }
 }
 
 export interface VoiceInfo {

@@ -1,6 +1,6 @@
 /// <reference types="vite/client" />
 
-import type { NativeProvider, CustomVoiceMetadata } from './types'
+import type { NativeProvider, AudioModelId, CustomVoiceMetadata } from './types'
 
 interface FileInfo {
   name: string
@@ -153,12 +153,19 @@ interface ElectronAPI {
   // TTS API
   getNativeStatus: () => Promise<{
     supported: boolean
-    installed: Record<NativeProvider, boolean>
-    sizes: Record<NativeProvider, number>
+    installed: Record<AudioModelId, boolean>
+    sizes: Record<AudioModelId, number>
+    folder: string
     devices: { id: string; name: string }[]
     recommended: string
   }>
-  installNativeModel: (provider: NativeProvider) => Promise<{ success: boolean; error?: string }>
+  installNativeModel: (id: AudioModelId, reinstall?: boolean) => Promise<{ success: boolean; error?: string }>
+  removeNativeModel: (id: AudioModelId) => Promise<{ success: boolean; error?: string }>
+  openNativeFolder: () => Promise<string>
+  saveNativeSample: (name: string) => Promise<{ success: boolean; voice?: CustomVoiceMetadata; error?: string }>
+  onPreviewProgress: (callback: (text: string) => void) => () => void
+  getVoiceSample: (id: string) => Promise<string>
+  pathForFile: (file: File) => string
   cancelNativeInstall: () => Promise<void>
   onNativeProgress: (callback: (data: SetupProgress) => void) => () => void
   getSystemLocale: () => Promise<string>

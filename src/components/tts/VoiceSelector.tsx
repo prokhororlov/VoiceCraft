@@ -12,7 +12,7 @@ import {
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { MaleIcon, FemaleIcon } from '@/components/icons/GenderIcons'
 import { Switch } from '@/components/ui/switch'
-import { isNativeProvider, supportsVoiceCloning, type VoiceInfo, type CustomVoiceMetadata } from '@/types'
+import { supportsVoiceCloning, type VoiceInfo, type CustomVoiceMetadata } from '@/types'
 import { useI18n } from '@/i18n'
 
 interface VoiceSelectorProps {
@@ -323,10 +323,6 @@ export function VoiceSelector({
                 )}
               </SelectContent>
             </Select>
-          ) : isNativeProvider(selectedProvider) ? (
-            <div className="flex h-9 flex-1 items-center rounded-md border bg-muted/40 px-3 text-sm text-muted-foreground">
-              {isLoadingVoices ? t.voice.loadingVoices : selectedVoiceInfo ? t.native.defaultVoice : t.voice.noVoices}
-            </div>
           ) : (
           // Standard voice selector
           <Select

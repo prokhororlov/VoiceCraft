@@ -1,4 +1,5 @@
-import { ipcMain, dialog } from 'electron'
+import { ipcMain, dialog, shell } from 'electron'
+import { mkdir, readFile } from 'node:fs/promises'
 import path from 'path'
 import {
   convertToSpeech,
@@ -16,14 +17,16 @@ import {
 } from '../../services/tts'
 import {
   loadCustomVoices,
+  addNativeSample,
+  getCustomVoiceAudioPath,
   addCustomVoice,
   updateCustomVoice,
   deleteCustomVoice,
   validateAudioFile
 } from '../../services/tts/customVoices'
 import { getMainWindow } from '../window'
-import { installAudio, isNativeProvider } from '../../services/setup/audioCpp'
-import { abortNative, getNativeStatus } from '../../services/tts/native'
+import { installAudio, isAudioModelId, removeAudioModel, getAudioModelsDir } from '../../services/setup/audioCpp'
+import { abortNative, getNativeStatus, getLastNativeReference, isNativeBusy, nativeVoice } from '../../services/tts/native'
 import type { SpeechOptions } from '../../services/tts/types'
 
 let conversionAborted = false
@@ -37,13 +40,13 @@ export async function cancelNativeInstall() {
 
 export function registerTTSHandlers() {
   ipcMain.handle('native-status', getNativeStatus)
-  ipcMain.handle('native-install', async (event, provider: unknown) => {
-    if (!isNativeProvider(provider)) return { success: false, error: 'Unknown model' }
-    if (installation) return { success: false, error: 'Download already running' }
+  ipcMain.handle('native-install', async (event, provider: unknown, reinstall: unknown) => {
+    if (!isAudioModelId(provider)) return { success: false, error: 'Unknown model' }
+    if (installation || isNativeBusy()) return { success: false, error: 'Model is busy' }
     const controller = new AbortController()
     const done = installAudio(provider, p => {
       if (!event.sender.isDestroyed()) event.sender.send('native-progress', p)
-    }, controller.signal)
+    }, controller.signal, reinstall === true)
     installation = { controller, done }
     try {
       await done
@@ -55,6 +58,32 @@ export function registerTTSHandlers() {
     }
   })
   ipcMain.handle('native-cancel-install', cancelNativeInstall)
+  ipcMain.handle('native-remove', async (_event, id: unknown) => {
+    if (!isAudioModelId(id)) return { success: false, error: 'Unknown model' }
+    if (installation || isNativeBusy()) return { success: false, error: 'Model is busy' }
+    try {
+      await removeAudioModel(id)
+      return { success: true }
+    } catch (error) {
+      return { success: false, error: (error as Error).message }
+    }
+  })
+  ipcMain.handle('native-folder', async () => {
+    const dir = getAudioModelsDir()
+    await mkdir(dir, { recursive: true })
+    return shell.openPath(dir)
+  })
+  ipcMain.handle('native-save-sample', async (_event, name: string) => {
+    const sample = getLastNativeReference()
+    if (!sample || isNativeBusy()) return { success: false, error: 'No completed sample' }
+    return addNativeSample(sample.wav, sample.transcript, name)
+  })
+  ipcMain.handle('voice-sample', async (_event, id: string) => {
+    if (typeof id !== 'string' || !/^[\w-]+$/.test(id) || !(await loadCustomVoices()).some(v => v.id === id)) {
+      throw new Error('Unknown voice')
+    }
+    return 'data:audio/wav;base64,' + await readFile(getCustomVoiceAudioPath(id), 'base64')
+  })
 
   ipcMain.handle('get-voices', async (_event, language: string) => {
     try {
@@ -76,6 +105,7 @@ export function registerTTSHandlers() {
     outputPath: string,
     options: SpeechOptions
   ) => {
+    if (installation && nativeVoice(voice)) return { success: false, error: 'Model installation in progress' }
     conversionAborted = false
 
     // Cleanup temp from previous conversion before starting new one
@@ -118,8 +148,11 @@ export function registerTTSHandlers() {
     return { success: true }
   })
 
-  ipcMain.handle('preview-voice', async (_event, text: string, voiceShortName: string, options: SpeechOptions = {}) => {
-    return await previewVoice(text, voiceShortName, options)
+  ipcMain.handle('preview-voice', async (event, text: string, voiceShortName: string, options: SpeechOptions = {}) => {
+    if (installation && nativeVoice(voiceShortName)) return { success: false, error: 'Model installation in progress' }
+    return await previewVoice(text, voiceShortName, options, (_percent, status) => {
+      if (!event.sender.isDestroyed()) event.sender.send('preview-progress', status)
+    })
   })
 
   ipcMain.handle('abort-preview', () => {

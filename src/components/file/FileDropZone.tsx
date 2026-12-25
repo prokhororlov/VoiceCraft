@@ -7,6 +7,7 @@ import { formatFileSize } from '@/utils'
 import { useI18n } from '@/i18n'
 
 interface FileDropZoneProps {
+  compact?: boolean
   file: FileInfo | null
   bookContent: BookContent | null
   isConverting: boolean
@@ -16,6 +17,7 @@ interface FileDropZoneProps {
 }
 
 export function FileDropZone({
+  compact = false,
   file,
   bookContent,
   isConverting,
@@ -46,7 +48,7 @@ export function FileDropZone({
 
       const files = e.dataTransfer.files
       if (files.length > 0) {
-        const filePath = (files[0] as File & { path?: string }).path
+        const filePath = window.electronAPI.pathForFile(files[0])
         if (filePath) {
           onFileDrop(filePath)
         }
@@ -57,21 +59,31 @@ export function FileDropZone({
 
   return (
     <Card>
-      <CardContent className="p-6">
+      <CardContent className={compact ? 'p-3' : 'p-6'}>
         {!file ? (
           <div
-            className={`border-2 border-dashed rounded-lg p-12 text-center transition-colors cursor-pointer
+            role="button"
+            aria-disabled={isConverting}
+            tabIndex={isConverting ? -1 : 0}
+            onKeyDown={e => {
+              if (!isConverting && (e.key === 'Enter' || e.key === ' ')) {
+                e.preventDefault()
+                onFileSelect()
+              }
+            }}
+            className={`border-2 border-dashed rounded-lg text-center transition-colors cursor-pointer
+              ${compact ? 'flex items-center justify-center flex-wrap gap-x-3 gap-y-1 px-2 py-3' : 'p-12'}
               ${isDragging ? 'border-primary bg-accent' : 'border-muted-foreground/25 hover:border-primary/50'}`}
-            onClick={onFileSelect}
+            onClick={isConverting ? undefined : onFileSelect}
             onDragOver={handleDragOver}
             onDragLeave={handleDragLeave}
             onDrop={handleDrop}
           >
-            <Upload className="h-12 w-12 mx-auto mb-4 text-muted-foreground" />
-            <p className="text-lg font-medium mb-2">
+            <Upload className={compact ? 'h-5 w-5 text-primary' : 'h-12 w-12 mx-auto mb-4 text-muted-foreground'} />
+            <p className={compact ? 'text-sm font-medium' : 'text-lg font-medium mb-2'}>
               {t.file.dropZone}
             </p>
-            <p className="text-sm text-muted-foreground">
+            <p className={compact ? 'text-xs text-muted-foreground' : 'text-sm text-muted-foreground'}>
               {t.file.supportedFormats}
             </p>
           </div>

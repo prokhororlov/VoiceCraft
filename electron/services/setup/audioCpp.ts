@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process'
-import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs'
-import { mkdtemp, rename, rm, writeFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { existsSync, lstatSync, readFileSync, readdirSync, statSync } from 'node:fs'
+import { mkdtemp, rename, rm, unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { downloadAudioAsset, type AudioAsset } from './audioDownloads'
@@ -21,19 +22,28 @@ function model(remote: string, size: number, sha256: string): AudioAsset {
   return { filename: path.posix.basename(remote), url: `${weights}/${remote}`, size, sha256 }
 }
 
-export const audioModels = {
+export type NativeProvider = 'voxcpm2' | 'higgs' | 'qwen3'
+export type AudioModelId = NativeProvider | 'qwen3-base' | 'qwen3-custom'
+
+export const audioModels: Record<AudioModelId, AudioAsset> = {
   voxcpm2: model('VoxCPM2-GGUF/voxcpm2-orig.gguf', 4_960_723_200,
     '30dfeb1f74a8d7efb893ae625f3c4ec9651b2dd8c22d5e40dc08ced2aa9cac89'),
   higgs: model('Higgs-Audio-v3-TTS-4B-GGUF/higgs-audio-v3-tts-4b-q8_0.gguf', 5_095_359_136,
     'cfa5cc01adcd199dfcf1baf0f610aa474cda83418fd1802aa6defa82d956a0e4'),
   qwen3: model('Qwen3-TTS-12Hz-1.7B-VoiceDesign-GGUF/qwen3-tts-12hz-1.7b-voicedesign-bf16.gguf', 4_179_100_352,
-    'f12c79e8c492f006b04f5ba823bebe512c9d46e13a7837081f1d34803b4bac0e')
+    'f12c79e8c492f006b04f5ba823bebe512c9d46e13a7837081f1d34803b4bac0e'),
+  'qwen3-base': model('Qwen3-TTS-12Hz-1.7B-Base-GGUF/qwen3-tts-12hz-1.7b-base-q8_0_v2.gguf', 2_695_186_240,
+    '92641a8022d521efd79a5db45e952589b3f2b781680f9abfcf26f075d37b86c6'),
+  'qwen3-custom': model('Qwen3-TTS-12Hz-1.7B-CustomVoice-GGUF/qwen3-tts-12hz-1.7b-customvoice-q8_0.gguf', 2_817_055_200,
+    'c8ac3f94b6e73f137c0e7ecc9270bc8faec7a476ff799b87e48844d1d0987ac3')
 }
 
-export type NativeProvider = keyof typeof audioModels
-
 export function isNativeProvider(value: unknown): value is NativeProvider {
-  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(audioModels, value)
+  return value === 'voxcpm2' || value === 'higgs' || value === 'qwen3'
+}
+
+export function isAudioModelId(value: unknown): value is AudioModelId {
+  return isNativeProvider(value) || value === 'qwen3-base' || value === 'qwen3-custom'
 }
 
 const supported = process.platform === 'win32' && process.arch === 'x64'
@@ -45,8 +55,24 @@ export function getAudioCppPath(): string {
   return path.join(runtimeDir(), executable)
 }
 
-export function getModelPath(provider: NativeProvider): string {
-  return path.join(root(), 'models', audioModels[provider].filename)
+export function getAudioModelsDir(): string {
+  return path.join(root(), 'models')
+}
+
+export function getModelPath(id: AudioModelId): string {
+  if (!isAudioModelId(id)) throw new Error('Unknown audio.cpp model')
+  return path.join(getAudioModelsDir(), audioModels[id].filename)
+}
+
+function checkModelDirectory() {
+  // The shared resources root may itself be relocated to another drive.
+  // Forbid redirects below that root, where this installer owns the files.
+  const resources = statSync(getResourcesPath(), { throwIfNoEntry: false })
+  if (resources && !resources.isDirectory()) throw new Error('Invalid resources directory')
+  for (const dir of [root(), getAudioModelsDir()]) {
+    const stat = lstatSync(dir, { throwIfNoEntry: false })
+    if (stat && !stat.isDirectory()) throw new Error('Invalid audio.cpp model directory')
+  }
 }
 
 // Keep startup checks cheap. Receipts are written only after verifying the pinned SHA-256.
@@ -69,6 +95,12 @@ function modelReceipt(file: string, asset: AudioAsset) {
   return JSON.stringify([asset.sha256, ...fingerprint(file, asset.size)])
 }
 
+function matchesReceipt(file: string, asset: AudioAsset) {
+  const receipt = file + '.verified'
+  const stat = lstatSync(receipt, { throwIfNoEntry: false })
+  return stat?.isFile() && stat.size <= 512 && readFileSync(receipt, 'utf8') === modelReceipt(file, asset)
+}
+
 function runtimeInstalled() {
   const dir = runtimeDir()
   try {
@@ -78,11 +110,11 @@ function runtimeInstalled() {
   }
 }
 
-export function isAudioInstalled(provider: NativeProvider): boolean {
-  if (!supported || !isNativeProvider(provider)) return false
-  const file = getModelPath(provider)
+export function isAudioInstalled(id: AudioModelId): boolean {
+  if (!supported || !isAudioModelId(id)) return false
   try {
-    return readFileSync(file + '.verified', 'utf8') === modelReceipt(file, audioModels[provider]) && runtimeInstalled()
+    checkModelDirectory()
+    return !!matchesReceipt(getModelPath(id), audioModels[id]) && runtimeInstalled()
   } catch {
     return false
   }
@@ -112,17 +144,46 @@ async function extractRuntime(zip: string, signal: AbortSignal) {
   }
 }
 
-let installing = false
+// All models share one runtime. An interrupted install must finish closing its
+// streams before a later install, reinstall or removal can touch the same files.
+let operation: symbol | undefined
+
+function beginOperation(id: AudioModelId) {
+  if (!supported) throw new Error('audio.cpp requires Windows x64')
+  if (!isAudioModelId(id)) throw new Error('Unknown audio.cpp model')
+  if (operation) throw new Error('audio.cpp model operation already running')
+  checkModelDirectory()
+  const token = Symbol(id)
+  operation = token
+  return () => { if (operation === token) operation = undefined }
+}
+
+export async function removeAudioModel(id: AudioModelId): Promise<void> {
+  const release = beginOperation(id)
+  try {
+    const file = getModelPath(id)
+    const part = file + '.part'
+    const pending = lstatSync(part, { throwIfNoEntry: false })
+    if (pending && (!pending.isFile() || pending.nlink !== 1)) throw new Error('Invalid partial download')
+    // Never delete a replacement, a manually copied file or any other model.
+    if (lstatSync(file, { throwIfNoEntry: false })) {
+      if (!matchesReceipt(file, audioModels[id])) throw new Error('Model does not match installation receipt')
+      await unlink(file)
+      await unlink(file + '.verified')
+    }
+    if (pending) await unlink(part)
+  } finally {
+    release()
+  }
+}
 
 export async function installAudio(
-  provider: NativeProvider, onProgress: (progress: SetupProgress) => void, signal: AbortSignal
+  id: AudioModelId, onProgress: (progress: SetupProgress) => void, signal: AbortSignal, reinstall = false
 ): Promise<void> {
-  if (!supported) throw new Error('audio.cpp requires Windows x64')
-  if (!isNativeProvider(provider)) throw new Error('Unknown audio.cpp model')
-  if (installing) throw new Error('audio.cpp installation already running')
   signal.throwIfAborted()
-  const asset = audioModels[provider]
-  const report = (progress: number, details: string) => onProgress({ stage: provider, progress, details })
+  const release = beginOperation(id)
+  const asset = audioModels[id]
+  const report = (progress: number, details: string) => onProgress({ stage: id, progress, details })
   function progressFor(file: AudioAsset, start: number, end: number) {
     let updated = 0
     return (bytes: number, verifying: boolean) => {
@@ -133,7 +194,6 @@ export async function installAudio(
       report(progress, `${file.filename} · ${details}`)
     }
   }
-  installing = true
   try {
     if (!runtimeInstalled()) {
       const zip = path.join(root(), runtime.filename)
@@ -142,12 +202,20 @@ export async function installAudio(
       await extractRuntime(zip, signal)
       await rm(zip, { force: true })
     }
-    const file = getModelPath(provider)
-    await downloadAudioAsset(asset, file, progressFor(asset, 5, 99), signal)
-    signal.throwIfAborted()
-    await writeFile(file + '.verified', modelReceipt(file, asset))
+    const file = getModelPath(id)
+    // A reinstall downloads into the same resumable .part file. Until its
+    // SHA-256 matches, the old GGUF and its receipt remain usable.
+    await downloadAudioAsset(asset, file, progressFor(asset, 5, 99), signal, reinstall)
+    const receipt = file + '.verified'
+    const temporary = receipt + '.' + randomUUID()
+    try {
+      await writeFile(temporary, modelReceipt(file, asset), { flag: 'wx' })
+      await rename(temporary, receipt)
+    } finally {
+      await rm(temporary, { force: true })
+    }
     report(100, asset.filename)
   } finally {
-    installing = false
+    release()
   }
 }

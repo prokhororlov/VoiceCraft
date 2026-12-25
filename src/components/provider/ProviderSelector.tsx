@@ -71,7 +71,7 @@ export function ProviderSelector({
           )
         })}
       </div>
-      {selectedProvider && (
+      {selectedProvider && !isNativeProvider(selectedProvider) && (
         <div className="text-xs text-muted-foreground bg-muted/30 p-2.5 rounded-md border border-border/50 leading-relaxed mt-1">
           {getProviderDescription(selectedProvider)}
         </div>

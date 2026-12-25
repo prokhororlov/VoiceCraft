@@ -3,6 +3,7 @@ import path from 'path'
 import { exec, spawn, ChildProcess } from 'child_process'
 import { promisify } from 'util'
 import http from 'http'
+import { createServer } from 'node:net'
 import { getResourcesPath, getSileroPythonExecutable, getCoquiPythonExecutable, getBarkPythonExecutable, getBarkAccelerator } from './utils'
 import { getTTSServerScriptContent } from '../setup/utils'
 
@@ -10,13 +11,12 @@ const execAsync = promisify(exec)
 
 // ==================== TTS Server Management ====================
 
-const TTS_SERVER_PORT = 5050
-const TTS_SERVER_URL = `http://127.0.0.1:${TTS_SERVER_PORT}`
+let TTS_SERVER_URL = ''
 type TTSEngine = 'silero' | 'coqui' | 'bark'
 
 let ttsServerProcess: ChildProcess | null = null
 let ttsServerReady = false
-let serverStarting = false // Prevent multiple simultaneous starts
+let starting: { engine: TTSEngine; done: Promise<void>; abort: AbortController } | undefined
 let ttsServerRuntimeEngine: TTSEngine | null = null
 
 // Model load progress callback
@@ -65,43 +65,45 @@ export interface TTSServerStatus {
   ipex_available: boolean
 }
 
-// Kill process tree on Windows (taskkill /T kills child processes)
-async function killProcessTree(pid: number): Promise<void> {
-  if (process.platform === 'win32') {
-    try {
-      await execAsync(`taskkill /pid ${pid} /T /F`)
-    } catch {
-      // Process may already be dead
-    }
-  } else {
-    try {
-      process.kill(-pid, 'SIGKILL') // Kill process group on Unix
-    } catch {
-      // Process may already be dead
-    }
-  }
+function clearServer(child: ChildProcess) {
+  if (ttsServerProcess !== child) return
+  ttsServerProcess = null
+  ttsServerReady = false
+  ttsServerRuntimeEngine = null
+  TTS_SERVER_URL = ''
 }
 
-// Kill any orphan TTS server processes (from previous crashes)
-export async function killOrphanTTSServers(): Promise<void> {
-  if (process.platform === 'win32') {
-    try {
-      // Find python processes running tts_server.py
-      const { stdout } = await execAsync('wmic process where "commandline like \'%tts_server.py%\'" get processid /format:list')
-      const pids = stdout.match(/ProcessId=(\d+)/g)
-      if (pids) {
-        for (const match of pids) {
-          const pid = parseInt(match.replace('ProcessId=', ''))
-          if (pid && !isNaN(pid)) {
-            console.log(`Killing orphan TTS server process: ${pid}`)
-            await killProcessTree(pid)
-          }
-        }
+async function terminateServer(child: ChildProcess) {
+  if (ttsServerProcess !== child) return
+  if (child.pid && child.exitCode === null && child.signalCode === null) {
+    if (process.platform === 'win32') {
+      try {
+        await execAsync(`taskkill /pid ${child.pid} /T /F`)
+      } catch {
+        if (ttsServerProcess === child) child.kill('SIGKILL')
       }
-    } catch {
-      // No orphan processes or wmic not available
+    } else {
+      // This process isn't detached and doesn't own a process group.
+      child.kill('SIGKILL')
     }
   }
+  clearServer(child)
+}
+
+// A preview build can run beside the installed app. Never enumerate or stop
+// other instances' servers. Give each child its own loopback port.
+function availablePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const probe = createServer()
+    probe.once('error', reject)
+    probe.listen(0, '127.0.0.1', () => {
+      const addr = probe.address()
+      probe.close(() => {
+        if (addr && typeof addr !== 'string') resolve(addr.port)
+        else reject(new Error('Cannot allocate a TTS port'))
+      })
+    })
+  })
 }
 
 export function getTTSServerScript(): string {
@@ -158,10 +160,13 @@ function getEnginePathFromPython(pythonExe: string): string {
   return path.dirname(path.dirname(pythonExe))
 }
 
-export async function waitForServer(maxAttempts: number = 60, delayMs: number = 500): Promise<boolean> {
+export async function waitForServer(maxAttempts: number = 60, delayMs: number = 500, signal?: AbortSignal): Promise<boolean> {
+  const child = ttsServerProcess
+  const deadline = Date.now() + maxAttempts * delayMs
   for (let i = 0; i < maxAttempts; i++) {
+    if (!child || child !== ttsServerProcess || signal?.aborted || (i && Date.now() >= deadline)) return false
     try {
-      const status = await getTTSServerStatus()
+      const status = await getTTSServerStatus(1000)
       if (status.running) {
         return true
       }
@@ -174,121 +179,106 @@ export async function waitForServer(maxAttempts: number = 60, delayMs: number = 
 }
 
 export async function startTTSServer(preferredEngine: TTSEngine = 'coqui'): Promise<void> {
+  // Share an identical start. A different engine must wait, then switch to
+  // its own Python environment before its caller can send /load.
+  while (starting) {
+    const pending = starting
+    if (pending.engine === preferredEngine) return pending.done
+    await pending.done.catch(() => {})
+    pending.abort.signal.throwIfAborted()
+  }
+  const abort = new AbortController()
+  const done = launchServer(preferredEngine, abort.signal)
+  starting = { engine: preferredEngine, done, abort }
+  try {
+    await done
+  } finally {
+    starting = undefined
+  }
+}
+
+async function launchServer(preferredEngine: TTSEngine, signal: AbortSignal): Promise<void> {
   // Already running
   if (ttsServerProcess && ttsServerReady) {
     if (ttsServerRuntimeEngine !== preferredEngine) {
       console.log(`TTS Server is running for ${ttsServerRuntimeEngine}; restarting for ${preferredEngine}`)
-      await stopTTSServer()
+      await stopCurrentServer()
     } else {
       console.log('TTS Server already running')
       return
     }
   }
 
-  // Prevent multiple simultaneous starts
-  if (serverStarting) {
-    console.log('TTS Server is already starting, waiting...')
-    await waitForServer()
-    return
-  }
+  signal.throwIfAborted()
+  const pythonExe = getTTSServerPythonExecutable(preferredEngine)
+  const serverScript = ensureTTSServerScript()
+  if (!fs.existsSync(pythonExe)) throw new Error('Python environment not found. Please install Silero, Coqui or Bark first.')
+  if (!fs.existsSync(serverScript)) throw new Error('TTS Server script not found.')
 
-  serverStarting = true
+  const port = await availablePort()
+  signal.throwIfAborted()
+  const child = spawn(pythonExe, [
+    serverScript,
+    '--port', port.toString(),
+    '--runtime-engine', preferredEngine,
+    '--engine-path', getEnginePathFromPython(pythonExe),
+    '--accelerator', preferredEngine === 'bark' ? getBarkAccelerator() : 'auto'
+  ], { stdio: ['pipe', 'pipe', 'pipe'], detached: false })
+  ttsServerProcess = child
+  TTS_SERVER_URL = `http://127.0.0.1:${port}`
+  console.log(`TTS Server process started with PID: ${child.pid}`)
+
+  let startupError: Error | undefined
+  child.on('error', error => {
+    if (ttsServerProcess !== child) return
+    console.error('TTS Server error:', error)
+    startupError = error
+    if (!child.pid) clearServer(child)
+  })
+  child.once('close', code => {
+    if (ttsServerProcess !== child) return
+    console.log(`TTS Server exited with code ${code}`)
+    clearServer(child)
+  })
+  child.stdout?.on('data', data => console.log('[TTS Server]', data.toString().trim()))
+  child.stderr?.on('data', data => {
+    if (ttsServerProcess !== child) return
+    const msg = data.toString().trim()
+    console.log('[TTS Server]', msg)
+    const progressMatch = msg.match(/(\d+(?:\.\d+)?)\s*%/)
+    if (progressMatch && currentLoadingModel && modelLoadProgressCallback) {
+      modelLoadProgressCallback(parseFloat(progressMatch[1]), currentLoadingModel.engine, currentLoadingModel.language)
+    }
+  })
 
   try {
-    // Kill any orphan servers first
-    await killOrphanTTSServers()
-
-    const pythonExe = getTTSServerPythonExecutable(preferredEngine)
-    const serverScript = ensureTTSServerScript()
-
-    if (!fs.existsSync(pythonExe)) {
-      throw new Error('Python environment not found. Please install Silero or Coqui first.')
-    }
-
-    if (!fs.existsSync(serverScript)) {
-      throw new Error('TTS Server script not found.')
-    }
-
-    console.log('Starting TTS Server...')
-
-    await new Promise<void>((resolve, reject) => {
-      const enginePath = getEnginePathFromPython(pythonExe)
-      const args = [
-        serverScript,
-        '--port', TTS_SERVER_PORT.toString(),
-        '--runtime-engine', preferredEngine,
-        '--engine-path', enginePath,
-        '--accelerator', preferredEngine === 'bark' ? getBarkAccelerator() : 'auto'
-      ]
-
-      ttsServerProcess = spawn(pythonExe, args, {
-        stdio: ['pipe', 'pipe', 'pipe'],
-        detached: false // Ensure child dies with parent
-      })
-
-      const pid = ttsServerProcess.pid
-      console.log(`TTS Server process started with PID: ${pid}`)
-
-      ttsServerProcess.stdout?.on('data', (data) => {
-        console.log('[TTS Server]', data.toString().trim())
-      })
-
-      ttsServerProcess.stderr?.on('data', (data) => {
-        const msg = data.toString().trim()
-        console.log('[TTS Server]', msg)
-        // Check if server started
-        if (msg.includes('Running on')) {
-          ttsServerReady = true
-        }
-
-        // Parse model download progress (e.g., "19.5%", "100%")
-        // PyTorch hub shows progress like: "Downloading: 19.5%"
-        const progressMatch = msg.match(/(\d+(?:\.\d+)?)\s*%/)
-        if (progressMatch && currentLoadingModel && modelLoadProgressCallback) {
-          const progress = parseFloat(progressMatch[1])
-          modelLoadProgressCallback(progress, currentLoadingModel.engine, currentLoadingModel.language)
-        }
-      })
-
-      ttsServerProcess.on('error', (error) => {
-        console.error('TTS Server error:', error)
-        ttsServerProcess = null
-        ttsServerReady = false
-        ttsServerRuntimeEngine = null
-        reject(error)
-      })
-
-      ttsServerProcess.on('close', (code) => {
-        console.log(`TTS Server exited with code ${code}`)
-        ttsServerProcess = null
-        ttsServerReady = false
-        ttsServerRuntimeEngine = null
-      })
-
-      // Wait for server to be ready
-      waitForServer().then((ready) => {
-        if (ready) {
-          console.log('TTS Server is ready')
-          ttsServerRuntimeEngine = preferredEngine
-          resolve()
-        } else {
-          reject(new Error('TTS Server failed to start'))
-        }
-      })
-    })
-  } finally {
-    serverStarting = false
+    const ready = await waitForServer(60, 500, signal)
+    signal.throwIfAborted()
+    if (startupError) throw startupError
+    if (!ready || child !== ttsServerProcess) throw new Error('TTS Server failed to start')
+    ttsServerReady = true
+    ttsServerRuntimeEngine = preferredEngine
+    console.log('TTS Server is ready')
+  } catch (error) {
+    // A cold Python startup can outlive our timeout. Reap only this child
+    // before allowing another launch to replace the process reference.
+    await terminateServer(child)
+    throw error
   }
 }
 
 export async function stopTTSServer(): Promise<void> {
-  const pid = ttsServerProcess?.pid
-
-  if (!ttsServerProcess || !pid) {
-    // Even if we don't have a process reference, kill any orphans
-    await killOrphanTTSServers()
-    return
+  if (starting) {
+    starting.abort.abort()
+    await starting.done.catch(() => {})
   }
+  await stopCurrentServer()
+}
+
+async function stopCurrentServer(): Promise<void> {
+  const child = ttsServerProcess
+  const pid = child?.pid
+  if (!child || !pid) return
 
   console.log(`Stopping TTS Server (PID: ${pid})...`)
 
@@ -301,19 +291,14 @@ export async function stopTTSServer(): Promise<void> {
     // Graceful shutdown failed, will force kill
   }
 
-  // Force kill the process tree to ensure all child processes are killed
-  await killProcessTree(pid)
-
-  ttsServerProcess = null
-  ttsServerReady = false
-  ttsServerRuntimeEngine = null
-  serverStarting = false
+  await terminateServer(child)
   console.log('TTS Server stopped')
 }
 
-export async function getTTSServerStatus(): Promise<TTSServerStatus> {
+export async function getTTSServerStatus(timeout = 60000): Promise<TTSServerStatus> {
   try {
-    const response = await httpRequest(`${TTS_SERVER_URL}/status`, 'GET')
+    if (!ttsServerProcess) throw new Error('TTS server is not running')
+    const response = await httpRequestWithTimeout(`${TTS_SERVER_URL}/status`, 'GET', undefined, timeout)
     const data = JSON.parse(response)
     return {
       running: true,

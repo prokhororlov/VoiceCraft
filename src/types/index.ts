@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 
 export interface CustomVoiceMetadata {
+  transcript?: string
   id: string
   name: string
   fileName: string
@@ -114,6 +115,7 @@ export interface InstallProgress {
 }
 
 export type NativeProvider = 'voxcpm2' | 'higgs' | 'qwen3'
+export type AudioModelId = NativeProvider | 'qwen3-base' | 'qwen3-custom'
 export type TTSProvider = 'system' | 'piper' | 'silero' | 'elevenlabs' | 'coqui' | 'bark' | 'rhvoice' | NativeProvider
 
 export function isNativeProvider(id: string): id is NativeProvider {
@@ -121,5 +123,5 @@ export function isNativeProvider(id: string): id is NativeProvider {
 }
 
 export function supportsVoiceCloning(id: string) {
-  return id === 'coqui' || id === 'voxcpm2' || id === 'higgs'
+  return id === 'coqui' || isNativeProvider(id)
 }

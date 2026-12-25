@@ -118,20 +118,31 @@ runtime (59 MB). Each set of [GGUF weights](https://huggingface.co/audio-cpp/aud
 | Model | Download | Voice controls |
 | --- | ---: | --- |
 | VoxCPM2 original | 4.96 GB | Voice description, optional recorded reference |
-| Higgs Audio v3 TTS 4B Q8_0 | 5.10 GB | Optional recorded reference |
+| Higgs Audio v3 TTS 4B Q8_0 | 5.10 GB | Optional recording, emotion and inline speech controls |
 | Qwen3-TTS 12Hz 1.7B VoiceDesign BF16 | 4.18 GB | Voice description |
+| Qwen3-TTS 12Hz 1.7B Base Q8_0 | 2.70 GB | Clone a recording with an optional transcript |
+| Qwen3-TTS 12Hz 1.7B CustomVoice Q8_0 | 2.82 GB | Nine speakers and a delivery instruction |
 
 These models use FFmpeg and run locally without Python. Automatic selection prefers
 a discrete Vulkan GPU over integrated graphics and retries on CPU if GPU synthesis
 fails. A manually selected device stays fixed. Download size differs from peak VRAM use.
 Close other GPU workloads before synthesizing. For a consistent narrator across a
-book, try a clean single-speaker recording you have permission to use. The first
-12 seconds are used. With no reference, VoxCPM2 and Higgs reuse the first generated
-fragment as a voice sample for the rest of the book. Qwen3 VoiceDesign generates
-each fragment from the same description, so the timbre can vary. Check the preview
-for pronunciation and unwanted speech.
+book, use a clean 3–30 second recording of one speaker you have permission to use.
+VoiceCraft uses the whole clip. For Qwen Base, enter exactly what the speaker says
+or leave the transcript empty to match only the speaker's timbre.
+For previously saved recordings over 30 seconds and up to 60 seconds, the app
+shows a notice and uses only the first 12 seconds. The original stays intact.
 
-Downloads can be cancelled and resumed. The app verifies SHA-256 before installation.
+To keep a voice created by Qwen VoiceDesign, play a short preview, choose **Save
+voice** and name the recording. VoiceCraft selects the saved clip and its transcript
+in clone mode. Download Base if prompted, then check a different sentence before
+starting the book. Without a saved sample, VoiceDesign can change the narrator's
+timbre between fragments. VoxCPM2 and Higgs reuse their first generated fragment
+when no recording is selected.
+
+Each mode shows its download size and installation status. Use the menu next to
+the size to open the models folder, reinstall a package or remove it while keeping
+saved voices. Downloads can be cancelled and resumed. The app verifies SHA-256 before installation.
 Packaged builds store these files under `%APPDATA%\voicecraft\tts_resources\audio-cpp`.
 Development builds use the project’s `tts_resources/audio-cpp` directory.
 
@@ -149,9 +160,9 @@ flowchart LR
   FFmpeg --> MP3[Book parts]
 ```
 
-Run `node --test scripts/test-audio-downloads.cjs scripts/test-native-tts.cjs` to test
-the installer, device selection and text splitting. For a hardware smoke test set
-`VOICECRAFT_NATIVE_SMOKE=1` after installing the three models and FFmpeg in development.
+Run `node --test scripts/test-audio-downloads.cjs scripts/test-audio-models.cjs scripts/test-native-profiles.cjs scripts/test-native-tts.cjs scripts/test-server-lifecycle.cjs`
+to test downloads, voice settings, device selection and text splitting. For a hardware smoke test set
+`VOICECRAFT_NATIVE_SMOKE=1` after installing VoxCPM2, Higgs, Qwen VoiceDesign and FFmpeg in development.
 
 ## Installation
 

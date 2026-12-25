@@ -2,7 +2,7 @@ import { app, BrowserWindow } from 'electron'
 import fs from 'fs'
 import path from 'path'
 import { config } from 'dotenv'
-import { setElevenLabsApiKey, killOrphanTTSServers, stopTTSServer, cleanupTempAudio, setModelLoadProgressCallback } from './services/tts'
+import { setElevenLabsApiKey, stopTTSServer, cleanupTempAudio, setModelLoadProgressCallback } from './services/tts'
 import { createWindow, getMainWindow } from './main/window'
 import { registerHandlers } from './main/handlers'
 import { cancelNativeInstall } from './main/handlers/tts'
@@ -12,9 +12,6 @@ import { abortNative } from './services/tts/native'
 config()
 
 app.whenReady().then(async () => {
-  // Kill any orphan TTS server processes from previous crashes
-  await killOrphanTTSServers()
-
   // Load saved ElevenLabs API key, env variable takes priority
   if (process.env.ELEVENLABS_API_KEY) {
     setElevenLabsApiKey(process.env.ELEVENLABS_API_KEY)

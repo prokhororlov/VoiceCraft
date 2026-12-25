@@ -1,5 +1,7 @@
 import path from 'path'
 import fs from 'fs'
+import os from 'node:os'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { app } from 'electron'
 import { spawn } from 'child_process'
 import { getFfmpegPath } from '../setup/paths'
@@ -9,6 +11,7 @@ import { getFfmpegPath } from '../setup/paths'
 // ============================================================================
 
 export interface CustomVoiceMetadata {
+  transcript?: string
   id: string
   name: string
   fileName: string
@@ -46,7 +49,7 @@ export interface DeleteVoiceResult {
 
 const SUPPORTED_FORMATS = ['mp3', 'wav', 'wma', 'ogg', 'flac', 'amr', 'm4a', 'aiff', 'aac']
 const MAX_FILE_SIZE_MB = 10
-const MIN_DURATION_SEC = 10
+const MIN_DURATION_SEC = 3
 const MAX_DURATION_SEC = 60
 
 // ============================================================================
@@ -139,7 +142,7 @@ async function getAudioDuration(filePath: string): Promise<number> {
       '-'
     ]
 
-    const proc = spawn(ffmpegPath, args)
+    const proc = spawn(ffmpegPath, args, { windowsHide: true })
     let stderr = ''
 
     proc.stderr.on('data', (data) => {
@@ -222,7 +225,7 @@ async function convertToWav(inputPath: string, outputPath: string): Promise<void
       outputPath
     ]
 
-    const proc = spawn(ffmpegPath, args)
+    const proc = spawn(ffmpegPath, args, { windowsHide: true })
     let stderr = ''
 
     proc.stderr.on('data', (data) => {
@@ -251,14 +254,31 @@ function generateId(): string {
   return crypto.randomUUID()
 }
 
-export async function addCustomVoice(sourcePath: string, name: string): Promise<AddVoiceResult> {
+// Store the original (unprocessed) take. Playback effects belong to a profile,
+// otherwise the next conversion would apply its pitch and tempo twice.
+export async function addNativeSample(wav: Buffer, transcript: string, name: string): Promise<AddVoiceResult> {
+  if (!Buffer.isBuffer(wav) || !transcript.trim()) return { success: false, error: 'Empty sample' }
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'voicecraft-take-'))
+  try {
+    const file = path.join(dir, 'VoiceCraft.wav')
+    await writeFile(file, wav)
+    return await addCustomVoice(file, name, transcript)
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 3 })
+  }
+}
+
+export async function addCustomVoice(sourcePath: string, name: string, transcript?: string): Promise<AddVoiceResult> {
   // Validate input
-  if (!name || name.trim().length === 0) {
+  if (typeof name !== 'string' || name.trim().length === 0) {
     return { success: false, error: 'Voice name is required' }
   }
 
   // Validate file
   const validation = await validateAudioFile(sourcePath)
+  if (transcript && (validation.error === 'invalidDuration' || (validation.duration ?? 0) > 30)) {
+    return { success: false, error: 'nativeDuration' }
+  }
   if (!validation.valid) {
     return { success: false, error: validation.error }
   }
@@ -281,6 +301,7 @@ export async function addCustomVoice(sourcePath: string, name: string): Promise<
       name: name.trim(),
       fileName,
       originalFileName: path.basename(sourcePath),
+      transcript,
       duration: validation.duration!,
       createdAt: now,
       updatedAt: now
@@ -328,15 +349,16 @@ export async function updateCustomVoice(
         return { success: false, error: validation.error }
       }
 
-      // Delete old file
-      const oldFilePath = path.join(getCustomVoicesDir(), voice.fileName)
-      if (fs.existsSync(oldFilePath)) {
-        fs.unlinkSync(oldFilePath)
+      // Keep the existing recording until the replacement has been decoded.
+      const outputPath = getCustomVoiceAudioPath(id)
+      const stagedPath = getCustomVoiceAudioPath(generateId())
+      try {
+        await convertToWav(updates.newFilePath, stagedPath)
+        fs.renameSync(stagedPath, outputPath)
+      } finally {
+        await rm(stagedPath, { force: true })
       }
-
-      // Convert new file (keep same ID)
-      const outputPath = path.join(getCustomVoicesDir(), voice.fileName)
-      await convertToWav(updates.newFilePath, outputPath)
+      delete voice.transcript
 
       // Update metadata
       voice.originalFileName = path.basename(updates.newFilePath)

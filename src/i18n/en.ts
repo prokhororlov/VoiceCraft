@@ -158,7 +158,7 @@ export const en: Translations = {
     },
     qwen3: {
       name: 'Qwen3-TTS',
-      description: 'Qwen3-TTS VoiceDesign · 1.7B BF16. Design a voice by describing age, tone, pace and mood.',
+      description: 'Design a narrator, clone a voice from a sample or choose one of nine built-in speakers.'
     },
     localInstall: 'The model and engine run on your computer. Once installed, they work offline without Python.',
     unsupported: 'This model requires Windows x64.',

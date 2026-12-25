@@ -23,7 +23,7 @@ export function createWindow() {
 
   mainWindow = new BrowserWindow({
     width: 900,
-    height: 700,
+    height: 940,
     minWidth: 600,
     minHeight: 500,
     icon: iconPath,

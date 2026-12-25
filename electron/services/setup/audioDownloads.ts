@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { createReadStream, createWriteStream } from 'node:fs'
-import { lstat, mkdir, rename, unlink } from 'node:fs/promises'
+import { lstat, mkdir, rename, statfs, unlink } from 'node:fs/promises'
 import path from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
@@ -102,12 +102,13 @@ async function transfer(asset: AudioAsset, part: string, offset: number, report:
 }
 
 export async function downloadAudioAsset(
-  asset: AudioAsset, destination: string, report: Report, signal: AbortSignal
+  asset: AudioAsset, destination: string, report: Report, signal: AbortSignal, reinstall = false
 ): Promise<void> {
   signal.throwIfAborted()
   await mkdir(path.dirname(destination), { recursive: true })
   // Also validate files pre-populated for an offline installation.
-  if (await localSize(destination) === asset.size && await verify(destination, asset, report, signal)) return
+  const size = await localSize(destination)
+  if (!reinstall && size === asset.size && await verify(destination, asset, report, signal)) return
 
   const part = destination + '.part'
   for (let attempt = 0; attempt < 4; attempt++) {
@@ -118,6 +119,9 @@ export async function downloadAudioAsset(
       offset = 0
     }
     if (offset < asset.size) {
+      // The old model stays on disk while a replacement is being verified.
+      const { bavail, bsize } = await statfs(path.dirname(part))
+      if (bavail * bsize < asset.size - offset) throw new DownloadError('ENOSPC')
       try {
         await transfer(asset, part, offset, report, signal)
       } catch (error) {

@@ -1,6 +1,6 @@
-import type { NativeProvider } from './services/setup/audioCpp'
+import type { NativeProvider, AudioModelId } from './services/setup/audioCpp'
 import type { NativeStatus } from './services/tts/native'
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 
 // ============================================================================
 // Types
@@ -129,6 +129,7 @@ export interface DownloadProgress {
 }
 
 export interface CustomVoiceMetadata {
+  transcript?: string
   id: string
   name: string
   fileName: string
@@ -158,8 +159,20 @@ const electronAPI = {
 
   // TTS API
   getNativeStatus: (): Promise<NativeStatus> => ipcRenderer.invoke('native-status'),
-  installNativeModel: (provider: NativeProvider): Promise<{ success: boolean; error?: string }> =>
-    ipcRenderer.invoke('native-install', provider),
+  installNativeModel: (id: AudioModelId, reinstall = false): Promise<{ success: boolean; error?: string }> =>
+    ipcRenderer.invoke('native-install', id, reinstall),
+  removeNativeModel: (id: AudioModelId): Promise<{ success: boolean; error?: string }> =>
+    ipcRenderer.invoke('native-remove', id),
+  openNativeFolder: (): Promise<string> => ipcRenderer.invoke('native-folder'),
+  saveNativeSample: (name: string): Promise<{ success: boolean; voice?: CustomVoiceMetadata; error?: string }> =>
+    ipcRenderer.invoke('native-save-sample', name),
+  getVoiceSample: (id: string): Promise<string> => ipcRenderer.invoke('voice-sample', id),
+  pathForFile: (file: File) => webUtils.getPathForFile(file),
+  onPreviewProgress: (callback: (text: string) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, text: string) => callback(text)
+    ipcRenderer.on('preview-progress', handler)
+    return () => { ipcRenderer.removeListener('preview-progress', handler) }
+  },
   cancelNativeInstall: (): Promise<void> => ipcRenderer.invoke('native-cancel-install'),
   onNativeProgress: (callback: (data: SetupProgress) => void) => {
     const handler = (_event: Electron.IpcRendererEvent, data: SetupProgress) => callback(data)

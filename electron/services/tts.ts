@@ -6,7 +6,6 @@ export * from './tts/cleanup'
 
 // Re-export server management
 export {
-  killOrphanTTSServers,
   getTTSServerScript,
   getTTSServerPythonExecutable,
   waitForServer,

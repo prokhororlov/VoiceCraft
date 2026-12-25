@@ -42,6 +42,8 @@ import type {
   ReinstallProgress,
 } from '@/types'
 
+const previewBuild = appVersion.includes('-preview')
+
 function App() {
   // ==================== SETUP STATE ====================
   const [needsSetup, setNeedsSetup] = useState<boolean | null>(null)
@@ -74,8 +76,10 @@ function App() {
   const [voices, setVoices] = useState<VoiceInfo[]>([])
   const [isLoadingVoices, setIsLoadingVoices] = useState(true)
   const [selectedVoice, setSelectedVoice] = useState<string>('')
-  const [selectedProvider, setSelectedProvider] = useState(() => localStorage.getItem('voicecraft-provider') || 'piper')
-  const native = useNativeModel(selectedProvider)
+  const [selectedProvider, setSelectedProvider] = useState(() =>
+    localStorage.getItem('voicecraft-provider') || (previewBuild ? 'qwen3' : 'piper'))
+  const [customVoices, setCustomVoices] = useState<CustomVoiceMetadata[]>([])
+  const native = useNativeModel(selectedProvider, customVoices)
   const [availableProviders, setAvailableProviders] = useState<ProviderInfo[]>([])
   const [voiceSelectOpen, setVoiceSelectOpen] = useState(false)
 
@@ -93,6 +97,9 @@ function App() {
   const [isPreviewing, setIsPreviewing] = useState(false)
   const [previewAudio, setPreviewAudio] = useState<HTMLAudioElement | null>(null)
   const previewAbortedRef = useRef(false)
+  const [previewStatus, setPreviewStatus] = useState('')
+  const [lastSample, setLastSample] = useState('')
+  const [savingSample, setSavingSample] = useState(false)
 
   // ==================== CONVERSION STATE ====================
   const [isConverting, setIsConverting] = useState(false)
@@ -150,9 +157,8 @@ function App() {
 
   // Keep each model's reference separate when switching providers.
   const [coquiCloning, setCoquiCloning] = useState(false)
-  const [customVoices, setCustomVoices] = useState<CustomVoiceMetadata[]>([])
   const [coquiVoice, setCoquiVoice] = useState('')
-  const voiceCloningEnabled = supportsVoiceCloning(selectedProvider) && (native.prefs?.cloning ?? coquiCloning)
+  const voiceCloningEnabled = native.provider ? native.mode === 'clone' : selectedProvider === 'coqui' && coquiCloning
   const selectedCustomVoice = native.prefs?.voice ?? coquiVoice
   const setSelectedCustomVoice = (voice: string) => native.prefs ? native.update({ voice }) : setCoquiVoice(voice)
   const [showCustomVoiceModal, setShowCustomVoiceModal] = useState(false)
@@ -272,18 +278,20 @@ function App() {
 
   // Only providers with voice cloning consume reference audio.
   useEffect(() => {
+    let active = true
     const loadCustomVoices = async () => {
       if (!window.electronAPI) return
       if (supportsVoiceCloning(selectedProvider)) {
         try {
           const voices = await window.electronAPI.getCustomVoices()
-          setCustomVoices(voices)
+          if (active) setCustomVoices(voices)
         } catch (err) {
           console.error('Failed to load custom voices:', err)
         }
       }
     }
     loadCustomVoices()
+    return () => { active = false }
   }, [selectedProvider])
 
   // Load voices
@@ -303,7 +311,7 @@ function App() {
     }
     loadVoices()
     return () => { active = false }
-  }, [language, needsSetup, sileroInstalled, coquiInstalled, barkInstalled, rhvoiceCoreInstalled, piperInstalled, native.ready])
+  }, [language, needsSetup, sileroInstalled, coquiInstalled, barkInstalled, rhvoiceCoreInstalled, piperInstalled])
 
   // Select default voice when provider changes
   useEffect(() => {
@@ -330,10 +338,20 @@ function App() {
     }
   }, [voices, selectedProvider])
 
-  // Update preview text when language changes
+  // Keep the user's audition text independent of book imports and language changes.
   useEffect(() => {
-    setPreviewText(getDefaultPreviewText(language))
+    setPreviewText(localStorage.getItem('voicecraft-phrase-' + language) ?? getDefaultPreviewText(language))
   }, [language])
+  const editPreviewText = (phrase: string) => {
+    setPreviewText(phrase)
+    localStorage.setItem('voicecraft-phrase-' + language, phrase)
+  }
+  useEffect(() => {
+    if (!window.electronAPI) return
+    return window.electronAPI.onPreviewProgress(text => {
+      if (!previewAbortedRef.current) setPreviewStatus(text)
+    })
+  }, [])
 
   // Listen for conversion progress
   useEffect(() => {
@@ -436,9 +454,9 @@ function App() {
   }
 
   // Native providers keep their routing key even when using a custom WAV.
-  const voiceToUse = voiceCloningEnabled && selectedProvider === 'coqui'
-    ? selectedCustomVoice
-    : selectedVoice
+  const voiceToUse = native.provider ? native.provider + ':default'
+    : voiceCloningEnabled ? selectedCustomVoice : selectedVoice
+  const sampleKey = JSON.stringify([native.provider, native.mode, native.device, native.prefs, language, previewText])
 
   const speechOptions = () => {
     const rate = formatSpeedRate(speed[0])
@@ -462,12 +480,17 @@ function App() {
     if (voiceCloningEnabled && selectedCustomVoice) {
       options.customVoiceId = selectedCustomVoice
     }
-    if (native.provider) {
-      options.nativeDevice = native.device
-      options.pitch = pitch[0]
-      options.volume = volume[0]
-      const instruction = native.prefs?.instruction.trim()
-      if (native.provider !== 'higgs' && instruction) options.nativeInstruction = instruction
+    if (native.provider && native.prefs) {
+      const { rate, pitch, volume, instruction, speaker, emotion, referenceText, voice, ...params } = native.prefs
+      Object.assign(options, {
+        rate: formatSpeedRate(rate), pitch, volume, interfaceLanguage,
+        nativeDevice: native.device, nativeMode: native.mode, nativeParams: params,
+        nativeEmotion: native.provider === 'higgs' ? emotion : undefined,
+        nativeInstruction: native.provider !== 'higgs' ? instruction.trim() : undefined,
+        nativeSpeaker: native.mode === 'preset' ? speaker : undefined,
+        nativeLegacyClip: native.legacyClip,
+        nativeReferenceText: native.mode === 'clone' ? referenceText.trim() : undefined,
+      })
     }
     return options
   }
@@ -509,6 +532,8 @@ function App() {
 
   const handlePreviewVoice = async () => {
     if (!window.electronAPI || !voiceToUse || isPreviewing || !isSelectedVoiceValid) return
+    setLastSample('')
+    setPreviewStatus('')
 
     if (previewAudio) {
       previewAudio.pause()
@@ -528,6 +553,9 @@ function App() {
       if (previewAbortedRef.current) return
 
       if (result.success && result.audioData) {
+        if (native.provider && (native.mode === 'design' || native.mode === 'auto')) {
+          setLastSample(sampleKey)
+        }
         const audio = new Audio(result.audioData)
 
         audio.onended = () => {
@@ -582,7 +610,8 @@ function App() {
     setShowCustomVoiceModal(true)
   }
 
-  const handleCustomVoiceSaved = (voice: CustomVoiceMetadata) => {
+  const handleCustomVoiceSaved = (voice: CustomVoiceMetadata, replaced = false) => {
+    if (replaced) native.forgetVoice(voice.id, false)
     setCustomVoices(prev => {
       const exists = prev.find(v => v.id === voice.id)
       if (exists) {
@@ -596,12 +625,37 @@ function App() {
   }
 
   const handleCustomVoiceDeleted = (voiceId: string) => {
+    native.forgetVoice(voiceId, true)
     setCustomVoices(prev => prev.filter(v => v.id !== voiceId))
     if (selectedCustomVoice === voiceId) {
       setSelectedCustomVoice('')
     }
     setShowCustomVoiceModal(false)
     setEditingCustomVoice(null)
+  }
+
+  const saveNativeSample = async (name: string) => {
+    if (savingSample || isConverting || lastSample !== sampleKey || !name.trim()) return false
+    setSavingSample(true)
+    setError(null)
+    try {
+      const result = await window.electronAPI.saveNativeSample(name)
+      if (!result.success || !result.voice) {
+        const duration = interfaceLanguage === 'ru'
+          ? 'Для клонирования нужна проба от 3 до 30 секунд. Измените длину пробной фразы.'
+          : 'Cloning needs a 3–30 second recording. Adjust your preview text.'
+        setError(result.error === 'nativeDuration' ? duration : result.error || t.voiceCloning.errorAdding)
+        return false
+      }
+      const take = result.voice
+      setCustomVoices(prev => [...prev, take])
+      native.useSample(take)
+      setLastSample('')
+      return true
+    } catch (error) {
+      setError((error as Error).message)
+      return false
+    } finally { setSavingSample(false) }
   }
 
   const handleLoadModel = async (engine: 'silero' | 'coqui' | 'bark', language?: string) => {
@@ -943,11 +997,11 @@ function App() {
   })()
 
   const isSelectedVoiceValid = (() => {
+    if (native.provider) return native.valid && !savingSample
     if (voiceCloningEnabled && !customVoices.some(v => v.id === selectedCustomVoice)) return false
     if (selectedProvider === 'coqui' && voiceCloningEnabled) return true
     const voice = filteredVoices.find(v => v.shortName === selectedVoice)
     if (!voice || isLoadingVoices) return false
-    if (native.provider) return native.ready && voice.isInstalled !== false
     return (selectedProvider !== 'piper' && selectedProvider !== 'rhvoice') || voice.isInstalled !== false
   })()
 
@@ -987,6 +1041,7 @@ function App() {
   return (
     <div className={`h-screen flex flex-col bg-background overflow-hidden ${!isMaximized ? 'rounded-[10px]' : ''}`}>
       <TitleBar
+        title={previewBuild ? 'VoiceCraft ' + appVersion : 'VoiceCraft'}
         isMaximized={isMaximized}
         actions={
           <Button
@@ -1010,6 +1065,7 @@ function App() {
         <div className="max-w-4xl mx-auto space-y-4">
           {/* File Drop Zone */}
           <FileDropZone
+            compact={!!native.provider}
             file={file}
             bookContent={bookContent}
             isConverting={isConverting || isPreviewing}
@@ -1021,13 +1077,13 @@ function App() {
           {/* Models and preview are available before importing a book. */}
           {availableProviders.length > 0 && (
             <Card>
-              <CardContent className="space-y-4 py-6">
+              <CardContent className={native.provider ? 'space-y-3 p-4' : 'space-y-4 py-6'}>
                 {/* Provider Selection */}
                 <ProviderSelector
                   providers={availableProviders}
                   selectedProvider={selectedProvider}
                   voices={voices}
-                  disabled={isConverting || isPreviewing || isAnyInstallationInProgress}
+                  disabled={isConverting || isPreviewing || isAnyInstallationInProgress || savingSample || native.removing}
                   onSelect={id => {
                     setError(null)
                     setSelectedProvider(id)
@@ -1035,7 +1091,17 @@ function App() {
                 />
 
                 {native.provider && (
-                  <NativeModelPanel model={native} disabled={isConverting || isPreviewing} />
+                  <NativeModelPanel
+                    model={native} disabled={isConverting || isPreviewing || savingSample || native.removing}
+                    language={language} onLanguageChange={setLanguage} customVoices={customVoices}
+                    onAddVoice={handleAddCustomVoice} onEditVoice={handleEditCustomVoice}
+                    previewText={previewText} onPreviewTextChange={editPreviewText}
+                    isPreviewing={isPreviewing} isGenerating={isPreviewing && previewAudio === null}
+                    previewStatus={isPreviewing && !previewAudio ? previewStatus : ''}
+                    onPreview={handlePreviewVoice} onStopPreview={stopPreviewVoice}
+                    canSave={lastSample === sampleKey && native.ready} onSaveSample={saveNativeSample}
+                    saving={savingSample}
+                  />
                 )}
 
                 {/* ElevenLabs API Key */}
@@ -1138,7 +1204,7 @@ function App() {
                 )}
 
                 {/* Language & Voice Selection */}
-                {isProviderReady && (
+                {isProviderReady && !native.provider && (
                   <div className="space-y-4">
                     <VoiceSelector
                       language={language}
@@ -1167,7 +1233,7 @@ function App() {
                       settingsOpen={settingsOpen}
                       onSettingsOpenChange={setSettingsOpen}
                       voiceCloningEnabled={voiceCloningEnabled}
-                      onVoiceCloningChange={cloning => native.prefs ? native.update({ cloning }) : setCoquiCloning(cloning)}
+                      onVoiceCloningChange={setCoquiCloning}
                       customVoices={customVoices}
                       selectedCustomVoice={selectedCustomVoice}
                       onCustomVoiceChange={setSelectedCustomVoice}
@@ -1195,11 +1261,6 @@ function App() {
                         />
                       }
                     />
-                    {native.provider && isPreviewing && previewAudio === null && (
-                      <p role="status" className="flex items-center gap-2 text-xs text-muted-foreground">
-                        <Loader2 className="h-4 w-4 animate-spin" />{t.native.wait}
-                      </p>
-                    )}
                   </div>
                 )}
 
@@ -1288,6 +1349,7 @@ function App() {
 
         {/* Custom Voice Modal */}
         <CustomVoiceModal
+          native={!!native.provider}
           isOpen={showCustomVoiceModal}
           onClose={() => {
             setShowCustomVoiceModal(false)

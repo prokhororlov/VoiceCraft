@@ -7,9 +7,10 @@ import { useI18n } from '@/i18n'
 import type { CustomVoiceMetadata } from '@/types'
 
 interface CustomVoiceModalProps {
+  native?: boolean
   isOpen: boolean
   onClose: () => void
-  onVoiceSaved: (voice: CustomVoiceMetadata) => void
+  onVoiceSaved: (voice: CustomVoiceMetadata, replaced?: boolean) => void
   onVoiceDeleted?: (voiceId: string) => void
   editingVoice?: CustomVoiceMetadata | null
 }
@@ -17,13 +18,18 @@ interface CustomVoiceModalProps {
 type ValidationState = 'idle' | 'validating' | 'valid' | 'invalid'
 
 export function CustomVoiceModal({
+  native = false,
   isOpen,
   onClose,
   onVoiceSaved,
   onVoiceDeleted,
   editingVoice
 }: CustomVoiceModalProps) {
-  const { t } = useI18n()
+  const { t, language } = useI18n()
+  const durationLabel = native
+    ? (language === 'ru' ? 'Образец речи от 3 до 30 секунд' : 'Voice sample of 3 to 30 seconds')
+    : t.voiceCloning.duration
+  const [sample, setSample] = useState('')
   const [selectedFile, setSelectedFile] = useState<string | null>(null)
   const [selectedFileName, setSelectedFileName] = useState<string>('')
   const [voiceName, setVoiceName] = useState('')
@@ -35,6 +41,16 @@ export function CustomVoiceModal({
   const [isDragging, setIsDragging] = useState(false)
 
   const isEditMode = !!editingVoice
+
+  useEffect(() => {
+    setSample('')
+    if (!isOpen || !editingVoice) return
+    let active = true
+    window.electronAPI.getVoiceSample(editingVoice.id).then(data => {
+      if (active) setSample(data)
+    }).catch(() => { if (active) setValidationError(t.voiceCloning.errorUpdating) })
+    return () => { active = false }
+  }, [editingVoice, isOpen, t])
 
   // Reset state when modal opens/closes or editingVoice changes
   useEffect(() => {
@@ -66,7 +82,11 @@ export function CustomVoiceModal({
     try {
       const result = await window.electronAPI.validateAudioFile(filePath)
 
-      if (result.valid) {
+      if (result.error === 'invalidDuration' || (result.valid && ((result.duration ?? 0) < (native ? 3 : 10) ||
+        (result.duration ?? 0) > (native ? 30 : 60)))) {
+        setValidationState('invalid')
+        setValidationError(durationLabel)
+      } else if (result.valid) {
         setValidationState('valid')
         setAudioDuration(result.duration || null)
       } else {
@@ -115,11 +135,12 @@ export function CustomVoiceModal({
 
     const files = e.dataTransfer.files
     if (files.length > 0) {
-      const file = files[0] as File & { path?: string }
-      if (file.path) {
-        setSelectedFile(file.path)
+      const file = files[0]
+      const filePath = window.electronAPI.pathForFile(file)
+      if (filePath) {
+        setSelectedFile(filePath)
         setSelectedFileName(file.name)
-        await validateFile(file.path)
+        await validateFile(filePath)
 
         // Auto-fill voice name from filename if empty
         if (!voiceName) {
@@ -128,7 +149,7 @@ export function CustomVoiceModal({
         }
       }
     }
-  }, [voiceName])
+  }, [voiceName, native, durationLabel])
 
   const handleSubmit = async () => {
     if (!window.electronAPI) return
@@ -164,11 +185,12 @@ export function CustomVoiceModal({
         // Return updated voice metadata
         onVoiceSaved({
           ...editingVoice,
+          transcript: selectedFile ? undefined : editingVoice.transcript,
           name: voiceName.trim(),
           originalFileName: selectedFile ? selectedFileName : editingVoice.originalFileName,
           duration: audioDuration || editingVoice.duration,
           updatedAt: new Date().toISOString()
-        })
+        }, !!selectedFile)
       } else {
         // Add new voice
         const result = await window.electronAPI.addCustomVoice(selectedFile!, voiceName.trim())
@@ -213,6 +235,7 @@ export function CustomVoiceModal({
 
   const canSubmit = () => {
     if (!voiceName.trim()) return false
+    if (selectedFile && validationState !== 'valid') return false
     if (isEditMode) {
       // In edit mode, allow submit if name changed or new file is valid
       const nameChanged = voiceName.trim() !== editingVoice?.name
@@ -233,7 +256,7 @@ export function CustomVoiceModal({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center">
       <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" onClick={onClose} />
-      <Card className="relative w-full max-w-md mx-4 shadow-xl">
+      <Card role="dialog" aria-modal="true" className="relative w-full max-w-md max-h-[92vh] overflow-y-auto mx-4 shadow-xl">
         <Button
           variant="ghost-icon"
           size="icon"
@@ -267,6 +290,7 @@ export function CustomVoiceModal({
             />
           </div>
 
+          {sample && !selectedFile && <audio className="w-full h-9" src={sample} controls />}
           {/* File Drop Zone */}
           <div className="space-y-2">
             <Label>{isEditMode ? t.voiceCloning.replaceAudio : t.voiceCloning.selectFile}</Label>
@@ -326,7 +350,7 @@ export function CustomVoiceModal({
             <p className="font-medium">{t.voiceCloning.requirements}:</p>
             <p>{t.voiceCloning.formats}</p>
             <p>{t.voiceCloning.maxSize}</p>
-            <p>{t.voiceCloning.duration}</p>
+            <p>{durationLabel}</p>
           </div>
 
           {/* Action Buttons */}

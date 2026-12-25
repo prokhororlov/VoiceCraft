@@ -5,8 +5,9 @@ const os = require('node:os')
 const path = require('node:path')
 require('ts-node').register({ project: 'electron/tsconfig.json', transpileOnly: true })
 require.cache[require.resolve('electron')] = { loaded: true, exports: { app: { isPackaged: false } } }
-const { nativeChunks, nativeVoice, selectDevices, getNativeStatus } = require('../electron/services/tts/native')
-const { previewVoice, convertToSpeech, abortPreview } = require('../electron/services/tts/converter')
+const { nativeChunks, nativeVoice, selectDevices, getNativeStatus, getLastNativeReference, isNativeBusy } =
+  require('../electron/services/tts/native')
+const { previewVoice, convertToSpeech, abortPreview, prepareNativeText } = require('../electron/services/tts/converter')
 
 test('a discrete GPU wins over larger shared memory, and CPU remains selectable', () => {
   const { devices, recommended } = selectDevices([
@@ -36,6 +37,125 @@ test('book sections retain unpunctuated endings, accent marks and long words', (
   const word = 'а'.repeat(219) + '🪶' + 'я'.repeat(300)
   assert.equal(nativeChunks(word).join(''), word)
   assert.deepEqual(nativeChunks('   \n  '), [])
+})
+
+test('only Higgs keeps valid controls, without transliterating tags or replacing numbers with placeholders', () => {
+  const phrase = '<p>Сумма 2024</p> <|emotion:sadness|>Код 007. <|prosody:pause|>Hello!'
+  const higgs = prepareNativeText(phrase + '<|im_end|><|style:unknown|>', true)
+  assert.equal(higgs.replace(/\s+/g, ' '),
+    'Сумма две тысячи двадцать четыре <|emotion:sadness|>Код ноль ноль семь. <|prosody:pause|>Hello!')
+  assert.doesNotMatch(prepareNativeText(phrase, false), /[<>|\d]/u)
+  assert.equal(prepareNativeText('I saw 12 cats.', false, 'en'), 'I saw twelve cats.')
+  const tag = '<|prosody:speed_very_slow|>'
+  for (const prefix of ['', '<|emotion:sadness|> ']) {
+    for (let at = 165; at <= 222; at++) {
+      const text = prefix + 'А'.repeat(at) + tag + 'привет'.repeat(30)
+      const chunks = nativeChunks(text)
+      assert.equal(chunks.join(''), text)
+      assert.equal(chunks.filter(chunk => chunk.includes(tag)).length, 1)
+    }
+  }
+})
+
+test('native synthesis selects the checkpoint, conditions the whole reference, and keeps clean preview audio', async t => {
+  const { EventEmitter } = require('node:events')
+  const { PassThrough } = require('node:stream')
+  const fs = require('node:fs')
+  const cp = require('node:child_process')
+  const setup = require('../electron/services/setup/audioCpp')
+  const profiles = require('../electron/services/tts/customVoices')
+  const oldExec = cp.execFile
+  t.after(() => { cp.execFile = oldExec })
+  cp.execFile = (_exe, _args, _options, callback) => callback(null, { stdout: '{"devices":[]}' })
+  t.mock.method(setup, 'isAudioInstalled', () => true)
+  t.mock.method(require('../electron/services/tts/utils'), 'getFfmpegExecutable', () => process.execPath)
+  t.mock.method(profiles, 'getCustomVoiceAudioPath', () => process.execPath)
+  const sample = { id: 'my-voice', duration: 22 }
+  t.mock.method(profiles, 'loadCustomVoices', async () => [sample])
+  const raw = Buffer.alloc(100, 19)
+  const rendered = Buffer.alloc(128, 31)
+  const requests = []
+  const ffmpeg = []
+  t.mock.method(cp, 'spawn', (exe, args, { cwd }) => {
+    const child = new EventEmitter()
+    child.stderr = new PassThrough()
+    child.stdout = new PassThrough()
+    if (exe === process.execPath) {
+      ffmpeg.push(args)
+      const file = args.at(-1)
+      const duration = args.includes('-t') ? Number(args[args.indexOf('-t') + 1]) : sample.duration
+      fs.writeFileSync(path.join(cwd, file),
+        file === 'reference.wav' ? Buffer.alloc(44 + 48000 * duration) : rendered)
+    } else {
+      const text = fs.readFileSync(path.join(cwd, 'input.txt'), 'utf8').trim()
+      requests.push({ text, args })
+      fs.writeFileSync(path.join(cwd, 'line_1.wav'), raw)
+      queueMicrotask(() => child.stdout.end('[TRACE] runtime.load.phase loaded\n' + 'audio_out=.\\line_1.wav\n'))
+    }
+    queueMicrotask(() => child.emit('close', 0))
+    return child
+  })
+  const updates = []
+  const preview = async (id, model, task, options, text = 'Проба 5.') => {
+    const pending = previewVoice(text, id + ':default', { ...options, interfaceLanguage: 'en' },
+      (percent, status) => updates.push([percent, status]))
+    assert.equal(isNativeBusy(), true)
+    const result = await pending
+    assert.equal(result.success, true, result.error)
+    assert.equal(isNativeBusy(), false)
+    assert.equal(result.audioData, 'data:audio/wav;base64,' + rendered.toString('base64'))
+    const { args } = requests.at(-1)
+    assert.equal(args[args.indexOf('--task') + 1], task)
+    assert.equal(args[args.indexOf('--model') + 1], setup.getModelPath(model))
+    return args
+  }
+  const design = await preview('qwen3', 'qwen3', 'vdes', {
+    nativeMode: 'design', nativeInstruction: 'Спокойно.', pitch: 1.4, volume: 0.6,
+    nativeParams: { seed: 0, temp: 0.35, k: 11, p: 0.7, penalty: 1.25 }
+  })
+  assert.ok(design.includes('Спокойно.'))
+  for (const [flag, expected] of [['--seed', '0'], ['--temperature', '0.35'], ['--top-k', '11'],
+    ['--top-p', '0.7'], ['--repetition-penalty', '1.25']]) assert.equal(design[design.indexOf(flag) + 1], expected)
+  assert.ok(updates.some(([, status]) => status.startsWith('Loading model')))
+  assert.ok(updates.some(([, status]) => status.startsWith('Synthesizing')))
+  assert.equal(updates.at(-1)[0], 100)
+  assert.deepEqual(getLastNativeReference(), { wav: raw, transcript: 'Проба пять.' })
+  const preset = await preview('qwen3', 'qwen3-custom', 'tts', {
+    nativeMode: 'preset', nativeInstruction: 'Quietly', nativeSpeaker: 'ryan', customVoiceId: sample.id
+  })
+  assert.equal(preset[preset.indexOf('--voice-id') + 1], 'ryan')
+  assert.ok(preset.includes('Quietly') && !preset.includes('--voice-ref'))
+  const clone = { nativeMode: 'clone', customVoiceId: sample.id, nativeInstruction: 'ignored on Base' }
+  const withText = { ...clone, nativeReferenceText: 'Весь образец.' }
+  const base = await preview('qwen3', 'qwen3-base', 'clon', withText)
+  assert.equal(base[base.indexOf('--reference-text') + 1], 'Весь образец.')
+  assert.ok(!base.includes('--instruct') && !base.includes('x_vector_only_mode=true'))
+  const timbre = await preview('qwen3', 'qwen3-base', 'clon', clone)
+  assert.ok(timbre.includes('x_vector_only_mode=true') && !timbre.includes('--reference-text'))
+  const vox = await preview('voxcpm2', 'voxcpm2', 'clon', {
+    ...withText, nativeParams: { steps: 19, guide: 0, attempts: 4 }
+  })
+  assert.ok(vox.includes('ultimate_clone=true') && vox.includes('retry_badcase_max_times=4'))
+  assert.ok(vox.includes('audiovae_encoder_sample_capacity=482560'))
+  assert.equal(vox[vox.indexOf('--guidance-scale') + 1], '0')
+  assert.equal(vox[vox.indexOf('--num-inference-steps') + 1], '19')
+  assert.ok(ffmpeg.every(args => !args.includes('-t')))
+  await preview('higgs', 'higgs', 'tts', { nativeEmotion: 'elation' }, 'Эй! <|prosody:pause|>Нас 3!')
+  assert.equal(requests.at(-1).text, '<|emotion:elation|>Эй! <|prosody:pause|>Нас три!')
+  assert.equal(getLastNativeReference().transcript, 'Эй! Нас три!')
+  assert.equal((await previewVoice('Тест', 'qwen3:default', { nativeMode: 'clone' })).success, false)
+  assert.equal(getLastNativeReference(), undefined)
+  sample.duration = 31
+  assert.equal((await previewVoice('Тест', 'voxcpm2:default', withText)).success, false)
+  assert.equal(requests.length, 6)
+  const legacy = { ...clone, nativeLegacyClip: true }
+  for (const [provider, model] of [['voxcpm2', 'voxcpm2'], ['higgs', 'higgs'], ['qwen3', 'qwen3-base']]) {
+    await preview(provider, model, 'clon', legacy)
+    const args = ffmpeg.at(-2)
+    assert.equal(args[args.indexOf('-t') + 1], '12')
+  }
+  sample.duration = 61
+  assert.equal((await previewVoice('Тест', 'higgs:default', legacy)).success, false)
 })
 
 test('multi-part books keep their first narrator, retry on CPU only in auto, and clean up', async t => {
